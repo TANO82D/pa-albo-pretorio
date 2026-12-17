@@ -13,6 +13,8 @@ Gli atti si inseriscono in una normale tabella di **TablePress**. Il plugin:
 - toglie gli allegati quando la pubblicazione è finita
 - genera la **relata di pubblicazione** da stampare e firmare
 
+> 🆓 Serve anche **TablePress**, un plugin **gratuito** che si installa direttamente dal pannello di WordPress. La versione gratis è sufficiente.
+
 📦 **[Scarica il plugin (.zip)](https://github.com/TANO82D/pa-albo-pretorio/raw/main/pa-albo-pretorio.zip)**
 
 ---
@@ -27,6 +29,7 @@ Gli atti si inseriscono in una normale tabella di **TablePress**. Il plugin:
 6. [Requisiti e installazione](#6-requisiti-e-installazione)
 7. [Altre funzioni](#7-altre-funzioni)
 8. [Domande frequenti](#8-domande-frequenti)
+9. [Schermate del plugin installato](#9-schermate-del-plugin-installato)
 
 ---
 
@@ -97,13 +100,21 @@ Le regole e i giorni ordinari si cambiano in **Albo Pretorio › Impostazioni** 
 3. **Lascia vuota la colonna RITIRO.**
 4. Premi **Salva modifiche**: la data di ritiro compare nella cella, calcolata con 15, 30 o i giorni previsti.
 
+**Prima del salvataggio:** la colonna RITIRO dell'atto 47-2026 è vuota.
+
+![Tabella TablePress prima del salvataggio: data di ritiro vuota](img/screenshot/02-tabella-prima.png)
+
+**Dopo il salvataggio:** il plugin ha scritto da solo la data di ritiro, 01/01/2027, cioè 15 giorni dal 18/12/2026.
+
+![Tabella TablePress dopo il salvataggio: data di ritiro calcolata](img/screenshot/03-tabella-dopo.png)
+
 > 💡 Per una durata diversa solo per quell'atto, scrivi nella cella RITIRO il numero di giorni (es. `60`). Al salvataggio diventa la data corrispondente.
 
 ---
 
 ## 3. Cosa vedono i cittadini
 
-![Tabella dell'Albo Pretorio nel sito pubblico](img/tabella-pubblica.svg)
+![Tabella dell'Albo Pretorio nel sito pubblico](img/screenshot/07-sito-pubblico.png)
 
 Nel sito pubblico il plugin aggiunge alla tabella la colonna **STATO**:
 
@@ -120,7 +131,7 @@ Lo stato si aggiorna da solo ogni giorno, senza nessun intervento. Il pulsante *
 
 ## 4. La relata di pubblicazione
 
-![Esempio di relata di pubblicazione](img/relata.svg)
+![Elenco delle relate nel pannello di WordPress](img/screenshot/04-relate.png)
 
 Dal menu **Albo Pretorio › Relate di pubblicazione** (nell'area riservata di WordPress) trovi l'elenco di tutti gli atti. Per ognuno vedi:
 - periodo di pubblicazione
@@ -136,11 +147,13 @@ La relata:
 - è **definitiva** a pubblicazione conclusa; **durante** la pubblicazione si può stampare una relata con il **periodo previsto**
 - è visibile **solo agli utenti che hanno accesso al pannello**, mai al pubblico
 
+![Relata di pubblicazione pronta per la stampa](img/screenshot/06-relata.png)
+
 ---
 
 ## 5. Personalizzazione per ogni ente
 
-![Pagina delle impostazioni](img/impostazioni.svg)
+![Pagina delle impostazioni del plugin](img/screenshot/05-impostazioni.png)
 
 Ogni ente adatta il plugin **al proprio sito e ai propri amministratori** dal menu **Albo Pretorio › Impostazioni**, senza modificare il codice:
 
@@ -173,15 +186,20 @@ Ogni ente adatta il plugin **al proprio sito e ai propri amministratori** dal me
 
 **Requisiti**
 - **WordPress 6.5** o superiore
-- Plugin **[TablePress](https://wordpress.org/plugins/tablepress/)** installato e attivo
+- Plugin **[TablePress](https://wordpress.org/plugins/tablepress/)** installato e attivo. È **gratuito**: si installa da *Plugin › Aggiungi nuovo* cercando "TablePress". Le versioni a pagamento (Pro e Max) **non servono**.
 - **PHP 7.4** o superiore
 - Pensato per i temi per la PA basati su Bootstrap (**ItaliaWP2**, **ItaliaWP3**…), ma funziona con qualsiasi tema
 
 **Installazione**
-1. Scarica **[pa-albo-pretorio.zip](https://github.com/TANO82D/pa-albo-pretorio/raw/main/pa-albo-pretorio.zip)**.
-2. In WordPress vai su **Plugin › Aggiungi nuovo › Carica plugin**, scegli il file .zip e clicca **Installa ora**, poi **Attiva**.
-3. Vai su **Albo Pretorio › Impostazioni**, inserisci gli ID delle tabelle e i dati dell'ente, poi salva.
-4. Inserisci lo shortcode `[albo_pretorio tabella="ID"]` nella pagina dell'Albo.
+1. Se non c'è già, installa e attiva **TablePress**, che è gratuito: *Plugin › Aggiungi nuovo* → cerca "TablePress" → *Installa ora* → *Attiva*.
+2. Scarica **[pa-albo-pretorio.zip](https://github.com/TANO82D/pa-albo-pretorio/raw/main/pa-albo-pretorio.zip)**.
+3. In WordPress vai su **Plugin › Aggiungi nuovo › Carica plugin**, scegli il file .zip e clicca **Installa ora**, poi **Attiva**.
+4. Vai su **Albo Pretorio › Impostazioni**, inserisci gli ID delle tabelle e i dati dell'ente, poi salva.
+5. Inserisci lo shortcode `[albo_pretorio tabella="ID"]` nella pagina dell'Albo.
+
+Dopo l'installazione il plugin compare nell'elenco dei plugin, insieme a TablePress, e nel menu a sinistra appare la voce **Albo Pretorio**:
+
+![Il plugin installato nell'elenco dei plugin di WordPress](img/screenshot/01-plugin-installato.png)
 
 ---
 
@@ -212,6 +230,22 @@ Sì: *Albo Pretorio › Impostazioni › Giorni di pubblicazione ordinari*. Il n
 
 **Perché non riesco a stampare la relata di un atto?**
 La relata è disponibile dal primo giorno di pubblicazione, e non per gli atti con *Date da verificare*. Correggi la data nella tabella e riprova.
+
+---
+
+## 9. Schermate del plugin installato
+
+Le schermate vengono da un sito WordPress di prova (*Comune di Esempio*) con il plugin installato e **dati di esempio**. Il pannello è in inglese perché il sito di prova non ha la lingua italiana. Sul vostro sito in italiano le voci di WordPress e TablePress saranno tradotte, mentre le pagine del plugin sono già in italiano.
+
+| Schermata | Dove si trova |
+|---|---|
+| [Plugin installato](img/screenshot/01-plugin-installato.png) | *Plugin › Plugin installati* |
+| [Tabella prima del salvataggio](img/screenshot/02-tabella-prima.png) | *TablePress › Modifica tabella* |
+| [Tabella dopo il salvataggio](img/screenshot/03-tabella-dopo.png) | *TablePress › Modifica tabella* |
+| [Relate di pubblicazione](img/screenshot/04-relate.png) | *Albo Pretorio › Relate di pubblicazione* |
+| [Impostazioni e date da verificare](img/screenshot/05-impostazioni.png) | *Albo Pretorio › Impostazioni* |
+| [Relata stampabile](img/screenshot/06-relata.png) | pulsante *Stampa relata* |
+| [Albo nel sito pubblico](img/screenshot/07-sito-pubblico.png) | pagina con lo shortcode `[albo_pretorio]` |
 
 ---
 
