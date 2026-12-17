@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: PA – Albo Pretorio on line
- * Description: Albo Pretorio per enti pubblici su tabelle TablePress: stato della pubblicazione, data di ritiro calcolata (giorni ordinari e regole per tipologia), atti non più scaricabili a fine pubblicazione, relata di pubblicazione stampabile (solo area riservata), contatori di visite e download, impaginazione e stampa delle tabelle. Shortcode: [albo_pretorio tabella="ID" titolo="Albo Pretorio 2027"].
- * Version: 2.4.0
+ * Description: Albo Pretorio per enti pubblici su tabelle TablePress: stato della pubblicazione, data di ritiro calcolata (giorni ordinari e regole per tipologia), proroga automatica per interruzione del servizio, annullamento degli atti, atti non più scaricabili a fine pubblicazione, relata e avviso di pubblicazione stampabili (solo area riservata) con impronta SHA-256 degli allegati, albo corrente e storico, contatori di visite e download, impaginazione e stampa delle tabelle. Shortcode: [albo_pretorio tabella="ID" titolo="Albo Pretorio 2027" mostra="tutti|corso|storico"].
+ * Version: 2.5.0
  * Author: Gaetano D'Andrea
  * Requires Plugins: tablepress
  * Text Domain: pa-albo
@@ -52,7 +52,10 @@ final class PA_Albo_Pretorio {
 		if ( self::$stili ) { echo '<style id="pa-albo-colonne">' . implode( '', self::$stili ) . '</style>'; }
 	}
 
-	public static $c = array( 'num' => 0, 'delib' => 1, 'start' => 2, 'end' => 3, 'ogg' => 4 );
+	public static $c = array( 'num' => 0, 'delib' => 1, 'start' => 2, 'end' => 3, 'ogg' => 4, 'ann' => -1 );
+
+	/** Quali atti mostra lo shortcode in corso di rendering: tutti, corso (albo corrente) o storico. */
+	public static $mostra = 'tutti';
 
 	/**
 	 * Riconosce le colonne dai titoli: numero, data dell'atto, data di pubblicazione,
@@ -63,6 +66,7 @@ final class PA_Albo_Pretorio {
 		$h = array_map( function ( $x ) { return strtolower( trim( wp_strip_all_tags( (string) $x ) ) ); }, (array) $header );
 		$c = array();
 		foreach ( $h as $i => $t ) {
+			if ( ! isset( $c['ann'] ) && preg_match( '/annull/', $t ) ) { $c['ann'] = $i; continue; }
 			if ( ! isset( $c['end'] ) && preg_match( '/ritiro|scadenza|defissione|fine pubbl/', $t ) ) { $c['end'] = $i; continue; }
 			if ( ! isset( $c['start'] ) && preg_match( '/pubb?licaz|affissione|inizio/', $t ) ) { $c['start'] = $i; continue; }
 			if ( ! isset( $c['ogg'] ) && preg_match( '/oggetto|titolo|descrizione/', $t ) ) { $c['ogg'] = $i; continue; }
@@ -71,7 +75,7 @@ final class PA_Albo_Pretorio {
 		foreach ( $h as $i => $t ) {
 			if ( ! isset( $c['delib'] ) && ! in_array( $i, $c, true ) && preg_match( '/data|del\b|adozione/', $t ) ) { $c['delib'] = $i; }
 		}
-		self::$c = array_merge( array( 'num' => 0, 'delib' => 1, 'start' => 2, 'end' => 3, 'ogg' => 4 ), $c );
+		self::$c = array_merge( array( 'num' => 0, 'delib' => 1, 'start' => 2, 'end' => 3, 'ogg' => 4, 'ann' => -1 ), $c );
 		return self::$c;
 	}
 
@@ -113,14 +117,18 @@ final class PA_Albo_Pretorio {
 	 * Pulsante di stampa, intestazione visibile solo in stampa e tabella TablePress dell'Albo.
 	 */
 	public static function shortcode( $atts ) {
-		$a = shortcode_atts( array( 'tabella' => '', 'titolo' => '', 'sottotitolo' => '' ), $atts, 'albo_pretorio' );
+		$a = shortcode_atts( array( 'tabella' => '', 'titolo' => '', 'sottotitolo' => '', 'mostra' => 'tutti' ), $atts, 'albo_pretorio' );
 		$tid = intval( $a['tabella'] );
 		if ( ! $tid ) { return ''; }
 		$titolo = $a['titolo'] ? $a['titolo'] : get_the_title();
 		$out  = '<p class="pa-albo-azioni"><button type="button" class="btn btn-primary pa-albo-stampa" onclick="window.print()">Stampa l\'elenco</button></p>';
 		$out .= '<div id="albo-stampa" class="pa-albo"><h2 class="solo-stampa">' . esc_html( get_bloginfo( 'name' ) ) . ' – ' . esc_html( $titolo );
 		if ( $a['sottotitolo'] ) { $out .= '<br><small>' . esc_html( $a['sottotitolo'] ) . '</small>'; }
-		$out .= '</h2>' . do_shortcode( '[table id=' . $tid . ' /]' ) . '</div>';
+		$out .= '</h2>';
+		$mostra = strtolower( trim( (string) $a['mostra'] ) );
+		self::$mostra = in_array( $mostra, array( 'corso', 'storico' ), true ) ? $mostra : 'tutti';
+		$out .= do_shortcode( '[table id=' . $tid . ' /]' ) . '</div>';
+		self::$mostra = 'tutti';
 		return $out;
 	}
 
@@ -214,6 +222,7 @@ final class PA_Albo_Pretorio {
 			'intestazione'  => '',
 			'visite'        => 1,
 			'redirect'      => '',
+			'interruzioni'  => '',
 		) );
 	}
 
@@ -258,10 +267,64 @@ final class PA_Albo_Pretorio {
 		return intval( self::settings()['giorni'] );
 	}
 
+	/* ---------- Interruzioni del servizio di pubblicazione ---------- */
+
+	/**
+	 * Interruzioni indicate nelle impostazioni, una per riga:
+	 * "gg/mm/aaaa" oppure "gg/mm/aaaa - gg/mm/aaaa", con una nota facoltativa dopo "=".
+	 * Es. "03/02/2027 - 04/02/2027 = guasto del server".
+	 */
+	public static function interruzioni() {
+		static $cache = null;
+		if ( null !== $cache ) { return $cache; }
+		$cache = array();
+		foreach ( preg_split( '/\r\n|\r|\n/', (string) self::settings()['interruzioni'] ) as $riga ) {
+			$nota = '';
+			if ( strpos( $riga, '=' ) !== false ) { list( $riga, $nota ) = array_map( 'trim', explode( '=', $riga, 2 ) ); }
+			if ( ! preg_match( '#^\s*(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4})\s*(?:(?:-|–|al|a)\s*(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}))?\s*$#u', $riga, $m ) ) { continue; }
+			$dal = self::parse_date( $m[1] );
+			$al  = ! empty( $m[2] ) ? self::parse_date( $m[2] ) : $dal;
+			if ( ! $dal || ! $al ) { continue; }
+			if ( $al < $dal ) { list( $dal, $al ) = array( $al, $dal ); }
+			$cache[] = array( 'dal' => $dal, 'al' => $al, 'nota' => sanitize_text_field( $nota ) );
+		}
+		return $cache;
+	}
+
+	/** Giorni di interruzione come elenco "Y-m-d" => indice dell'interruzione. */
+	public static function giorni_interruzione() {
+		static $cache = null;
+		if ( null !== $cache ) { return $cache; }
+		$cache = array();
+		foreach ( self::interruzioni() as $i => $int ) {
+			for ( $d = $int['dal']; $d <= $int['al']; $d = $d->modify( '+1 day' ) ) { $cache[ $d->format( 'Y-m-d' ) ] = $i; }
+		}
+		return $cache;
+	}
+
+	/* ---------- Annullamento ---------- */
+
+	/**
+	 * Annullamento dell'atto: colonna facoltativa il cui titolo contiene "annull".
+	 * Contenuto: "gg/mm/aaaa – motivo" (la data viene aggiunta da sola al salvataggio se manca).
+	 */
+	public static function annullamento( $row ) {
+		if ( self::$c['ann'] < 0 ) { return null; }
+		$testo = trim( wp_strip_all_tags( (string) ( $row[ self::$c['ann'] ] ?? '' ) ) );
+		if ( '' === $testo ) { return null; }
+		$data = null; $motivo = $testo;
+		if ( preg_match( '#^(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4})\s*[-–:,]?\s*(.*)$#su', $testo, $m ) ) {
+			$data   = self::parse_date( $m[1] );
+			$motivo = trim( $m[2] );
+		}
+		return array( 'data' => $data, 'motivo' => $motivo );
+	}
+
 	/**
 	 * Calcola il periodo di un atto.
 	 * Fine = inizio + (giorni - 1): N giorni consecutivi, inizio compreso.
 	 * Se nella tabella è già indicata una data di ritiro, per gli atti passati vale quella (dato storico).
+	 * I giorni di interruzione del servizio che cadono nel periodo lo prorogano di altrettanti giorni.
 	 */
 	public static function periodo( $row ) {
 		$start = self::parse_date( $row[ self::$c['start'] ] ?? '' );
@@ -269,18 +332,96 @@ final class PA_Albo_Pretorio {
 		$giorni   = self::durata( $row[ self::$c['ogg'] ] ?? '' );
 		$calc_end = $start->modify( '+' . ( $giorni - 1 ) . ' days' );
 		$stored   = self::parse_date( $row[ self::$c['end'] ] ?? '' );
-		$end      = $stored ?: $calc_end;
-		$effettivi = $end >= $start ? intval( $start->diff( $end )->days ) + 1 : 0;
+		$base_end = $stored ?: $calc_end;
+		$effettivi = $base_end >= $start ? intval( $start->diff( $base_end )->days ) + 1 : 0;
+
+		// Proroga per interruzione del servizio: si ripete finché la proroga non cade su altre interruzioni.
+		$proroga = 0; $usate = array();
+		$gi = self::giorni_interruzione();
+		if ( $gi && $base_end >= $start ) {
+			do {
+				$prima = $proroga; $proroga = 0; $usate = array();
+				$a = $start->format( 'Y-m-d' );
+				$b = $base_end->modify( '+' . $prima . ' days' )->format( 'Y-m-d' );
+				foreach ( $gi as $giorno => $i ) {
+					if ( $giorno >= $a && $giorno <= $b ) { $proroga++; $usate[ $i ] = true; }
+				}
+			} while ( $proroga !== $prima );
+		}
+		$end      = $proroga ? $base_end->modify( '+' . $proroga . ' days' ) : $base_end;
+		$totali   = $end >= $start ? intval( $start->diff( $end )->days ) + 1 : 0;
+		$ann      = self::annullamento( $row );
 		$today    = new DateTimeImmutable( 'today', wp_timezone() );
-		$short = $stored && $end >= $start && ( intval( $start->diff( $end )->days ) + 1 ) < $giorni;
-		if ( $end < $start || ( $short && $today > $end ) ) { $stato = 'verifica'; }
+		$short    = $stored && $base_end >= $start && $effettivi < $giorni;
+		if ( $base_end < $start || ( $short && $today > $end ) ) { $stato = 'verifica'; }
+		elseif ( $ann ) { $stato = 'annullato'; }
 		elseif ( $today < $start ) { $stato = 'futuro'; }
 		elseif ( $today <= $end ) { $stato = 'corso'; }
 		else { $stato = 'concluso'; }
+		$int = array();
+		foreach ( array_keys( $usate ) as $i ) { $int[] = self::interruzioni()[ $i ]; }
 		return array(
-			'start' => $start, 'end' => $end, 'calc_end' => $calc_end, 'stored' => (bool) $stored,
-			'giorni' => $giorni, 'effettivi' => $effettivi, 'stato' => $stato,
-			'anomalia' => $stored && ( $end < $start || $effettivi < $giorni ), // più lungo del minimo è ammesso
+			'start' => $start, 'end' => $end, 'base_end' => $base_end, 'calc_end' => $calc_end, 'stored' => (bool) $stored,
+			'giorni' => $giorni, 'effettivi' => $effettivi, 'totali' => $totali, 'proroga' => $proroga, 'interruzioni' => $int,
+			'annullamento' => $ann, 'stato' => $stato,
+			'anomalia' => $stored && ( $base_end < $start || $effettivi < $giorni ), // più lungo del minimo è ammesso
+		);
+	}
+
+	/* ---------- Impronta SHA-256 degli allegati ---------- */
+
+	const OPT_HASH = 'pa_albo_impronte';
+
+	/** Link dell'allegato (ultima colonna). */
+	public static function allegato_url( $row ) {
+		return preg_match( '/href="([^"]+)"/', (string) end( $row ), $m ) ? html_entity_decode( $m[1] ) : '';
+	}
+
+	/** Percorso sul server di un allegato caricato nel sito; '' se esterno o inesistente. */
+	public static function percorso_file( $url ) {
+		if ( ! $url ) { return ''; }
+		$path = rawurldecode( (string) wp_parse_url( $url, PHP_URL_PATH ) );
+		$host = wp_parse_url( $url, PHP_URL_HOST );
+		if ( $host && $host !== wp_parse_url( home_url(), PHP_URL_HOST ) ) { return ''; }
+		$up    = wp_upload_dir();
+		$upath = rtrim( (string) wp_parse_url( $up['baseurl'], PHP_URL_PATH ), '/' );
+		if ( $upath && 0 === strpos( $path, $upath . '/' ) ) {
+			$file = $up['basedir'] . substr( $path, strlen( $upath ) );
+		} else {
+			$hpath = rtrim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+			$file  = untrailingslashit( ABSPATH ) . ( $hpath && 0 === strpos( $path, $hpath ) ? substr( $path, strlen( $hpath ) ) : $path );
+		}
+		$real = realpath( $file );
+		$base = realpath( ABSPATH );
+		return ( $real && $base && 0 === strpos( $real, $base ) && is_file( $real ) ) ? $real : '';
+	}
+
+	/**
+	 * Impronta registrata alla pubblicazione (al primo salvataggio della tabella con quell'allegato)
+	 * e impronta del file com'è adesso, per verificare che non sia stato sostituito.
+	 */
+	public static function impronta( $tid, $num, $row, $registra = true ) {
+		$url = self::allegato_url( $row );
+		if ( ! $url ) { return null; }
+		$all  = get_option( self::OPT_HASH, array() );
+		$k    = self::dl_key( $tid, $num );
+		$file = self::percorso_file( $url );
+		$ora  = $file ? hash_file( 'sha256', $file ) : '';
+		$reg  = $all[ $k ] ?? null;
+		if ( $registra && $ora && ( ! $reg || $reg['url'] !== $url ) ) {
+			$reg = array( 'url' => $url, 'sha256' => $ora, 'bytes' => filesize( $file ), 'data' => current_time( 'mysql' ) );
+			$all[ $k ] = $reg;
+			update_option( self::OPT_HASH, $all, false );
+		}
+		if ( $reg && $reg['url'] !== $url ) { $reg = null; }
+		return array(
+			'file'      => wp_basename( (string) wp_parse_url( $url, PHP_URL_PATH ) ),
+			'sha256'    => $reg['sha256'] ?? $ora,
+			'bytes'     => $reg['bytes'] ?? ( $file ? filesize( $file ) : 0 ),
+			'data'      => $reg['data'] ?? '',
+			'attuale'   => $ora,
+			'locale'    => (bool) $file,
+			'modificato' => $reg && $ora && $ora !== $reg['sha256'],
 		);
 	}
 
@@ -299,8 +440,18 @@ final class PA_Albo_Pretorio {
 		if ( is_wp_error( $t ) ) { return; }
 		self::usa( $t['data'][0] ?? array() );
 		$changed = false;
+		$oggi = new DateTimeImmutable( 'today', wp_timezone() );
 		foreach ( $t['data'] as $i => $row ) {
 			if ( 0 === $i ) { continue; }
+			// Annullamento senza data: si aggiunge la data di oggi.
+			$ann = self::annullamento( $row );
+			if ( $ann && ! $ann['data'] ) {
+				$t['data'][ $i ][ self::$c['ann'] ] = self::fmt( $oggi ) . ' – ' . $ann['motivo'];
+				$changed = true;
+			}
+			// Impronta SHA-256 dell'allegato, registrata la prima volta che compare.
+			$num = trim( wp_strip_all_tags( (string) ( $row[ self::$c['num'] ] ?? '' ) ) );
+			if ( '' !== $num ) { self::impronta( $table_id, $num, $row, true ); }
 			$start = self::parse_date( $row[ self::$c['start'] ] ?? '' );
 			if ( ! $start ) { continue; }
 			$cell = trim( wp_strip_all_tags( (string) ( $row[ self::$c['end'] ] ?? '' ) ) );
@@ -338,15 +489,30 @@ final class PA_Albo_Pretorio {
 		foreach ( array( 'num', 'delib', 'start', 'end' ) as $k ) { $nowrap[] = $sel . ' .column-' . ( $c[ $k ] + 1 ); }
 		$nowrap[] = $sel . ' .column-' . ( $col_all + 1 );
 		$nowrap[] = $sel . ' .column-' . ( $col_all + 2 );
-		self::$stili[ $table['id'] ] = implode( ',', $nowrap ) . '{white-space:nowrap}' . $sel . ' .column-' . ( $c['ogg'] + 1 ) . '{white-space:normal;width:auto;min-width:260px}';
+		self::$stili[ $table['id'] ] = implode( ',', $nowrap ) . '{white-space:nowrap}' . $sel . ' .column-' . ( $c['ogg'] + 1 ) . '{white-space:normal;width:auto;min-width:260px}'
+			// La colonna dell'annullamento non si mostra: l'annullamento compare nella colonna Stato.
+			. ( $c['ann'] >= 0 ? $sel . ' .column-' . ( $c['ann'] + 1 ) . '{display:none}' : '' );
+		$tieni = array();
 		foreach ( $table['data'] as $i => $row ) {
-			if ( 0 === $i ) { $table['data'][ $i ][] = 'STATO'; continue; }
+			if ( 0 === $i ) { $table['data'][ $i ][] = 'STATO'; $tieni[] = $i; continue; }
 			$p = self::periodo( $row );
+			// Albo corrente / storico.
+			if ( 'corso' === self::$mostra && ( ! $p || ! in_array( $p['stato'], array( 'corso', 'futuro' ), true ) ) ) { continue; }
+			if ( 'storico' === self::$mostra && ( ! $p || ! in_array( $p['stato'], array( 'concluso', 'annullato' ), true ) ) ) { continue; }
+			$tieni[] = $i;
 			if ( ! $p ) { $table['data'][ $i ][] = ''; continue; }
-			if ( ! $p['stored'] ) { $table['data'][ $i ][ self::$c['end'] ] = self::fmt( $p['end'] ); }
+			if ( ! $p['stored'] || $p['proroga'] ) { $table['data'][ $i ][ self::$c['end'] ] = self::fmt( $p['end'] ); }
+			if ( $p['proroga'] && 'annullato' !== $p['stato'] ) {
+				$table['data'][ $i ][ self::$c['end'] ] .= '<br><small class="pa-proroga">prorogato di ' . intval( $p['proroga'] ) . ( 1 === $p['proroga'] ? ' giorno' : ' giorni' ) . '</small>';
+			}
 			switch ( $p['stato'] ) {
 				case 'corso':
 					$stato = '<span class="pa-stato pa-stato-corso">In pubblicazione<br><small>fino al ' . esc_html( self::fmt( $p['end'] ) ) . '</small></span>';
+					break;
+				case 'annullato':
+					$a = $p['annullamento'];
+					$stato = '<span class="pa-stato pa-stato-annullato"' . ( $a['motivo'] ? ' title="' . esc_attr( $a['motivo'] ) . '"' : '' ) . '>Atto annullato' . ( $a['data'] ? '<br><small>il ' . esc_html( self::fmt( $a['data'] ) ) . '</small>' : '' ) . '</span>'
+						. ( $a['motivo'] ? '<small class="pa-motivo">' . esc_html( $a['motivo'] ) . '</small>' : '' );
 					break;
 				case 'verifica':
 					$stato = '<span class="pa-stato pa-stato-verifica">Date da verificare</span>';
@@ -368,6 +534,15 @@ final class PA_Albo_Pretorio {
 			}
 			$table['data'][ $i ][] = $stato;
 		}
+		if ( count( $tieni ) !== count( $table['data'] ) ) {
+			$table['data'] = array_values( array_intersect_key( $table['data'], array_flip( $tieni ) ) );
+		}
+		if ( 1 === count( $table['data'] ) ) {
+			// Nessun atto da mostrare: una riga che lo dice, invece della tabella vuota.
+			$vuota = array_fill( 0, count( $table['data'][0] ), '' );
+			$vuota[ $c['ogg'] ] = 'corso' === self::$mostra ? 'Nessun atto in pubblicazione.' : 'Nessun atto.';
+			$table['data'][] = $vuota;
+		}
 		return $table;
 	}
 
@@ -379,6 +554,9 @@ final class PA_Albo_Pretorio {
 			. '.pa-stato-futuro{background:#fff4e0;color:#7a4a00;border:1px solid #7a4a00}'
 			. '.pa-stato-verifica{background:#fdecea;color:#8a1c12;border:1px solid #8a1c12}'
 			. '.pa-stato-concluso{background:#eef1f4;color:#3d4a57;border:1px solid #8a99a8}'
+			. '.pa-stato-annullato{background:#f4ecf7;color:#5b2468;border:1px solid #5b2468}'
+			. '.pa-motivo{display:block;max-width:220px;white-space:normal;font-size:12px;color:#5b2468;margin-top:3px}'
+			. '.pa-proroga{color:#7a4a00;white-space:nowrap}'
 			. '.pa-non-disp{color:#5c6f82}'
 			. '.pa-visite{margin-top:24px;font-size:14px;color:#455a64}'
 			// Impaginazione dell'Albo: tabella a tutta larghezza (selettori del tema ItaliaWP3, innocui con altri temi).
@@ -410,17 +588,40 @@ final class PA_Albo_Pretorio {
 		return null;
 	}
 
+	/**
+	 * Documenti stampabili (solo area riservata):
+	 * - relata di pubblicazione (?pa_relata=1): dal primo giorno di pubblicazione;
+	 * - avviso di pubblicazione (?pa_avviso=1): in qualsiasi momento.
+	 */
 	public static function relata() {
-		if ( empty( $_GET['pa_relata'] ) ) { return; }
+		$avviso = ! empty( $_GET['pa_avviso'] );
+		if ( empty( $_GET['pa_relata'] ) && ! $avviso ) { return; }
+		$doc = $avviso ? 'Avviso di pubblicazione' : 'Relata di pubblicazione';
 		if ( ! current_user_can( 'edit_posts' ) ) { auth_redirect(); }
 		$tid = sanitize_text_field( wp_unslash( $_GET['t'] ?? '' ) );
 		$num = sanitize_text_field( rawurldecode( wp_unslash( $_GET['n'] ?? '' ) ) );
 		$row = self::trova( $tid, $num );
 		$p   = $row ? self::periodo( $row ) : null;
-		if ( ! $row || ! $p ) { wp_die( 'Atto non trovato nell\'Albo Pretorio.', 'Relata di pubblicazione', array( 'response' => 404 ) ); }
-		if ( $p['anomalia'] ) { wp_die( 'Le date di pubblicazione di questo atto sono da verificare: la relata sarà disponibile dopo la correzione.', 'Relata di pubblicazione', array( 'response' => 409 ) ); }
-		if ( ! in_array( $p['stato'], array( 'concluso', 'corso' ), true ) ) { wp_die( 'La relata di pubblicazione è disponibile dal primo giorno di pubblicazione dell\'atto.', 'Relata di pubblicazione', array( 'response' => 403 ) ); }
+		if ( ! $row || ! $p ) { wp_die( 'Atto non trovato nell\'Albo Pretorio.', $doc, array( 'response' => 404 ) ); }
+		if ( $p['anomalia'] ) { wp_die( 'Le date di pubblicazione di questo atto sono da verificare: il documento sarà disponibile dopo la correzione.', $doc, array( 'response' => 409 ) ); }
+		if ( ! $avviso && 'futuro' === $p['stato'] ) { wp_die( 'La relata di pubblicazione è disponibile dal primo giorno di pubblicazione dell\'atto. Per ora si può stampare l\'avviso di pubblicazione.', $doc, array( 'response' => 403 ) ); }
 		$in_corso = ( 'corso' === $p['stato'] ); // durante la pubblicazione: periodo previsto
+		$futuro   = ( 'futuro' === $p['stato'] );
+		$ann      = $p['annullamento'];
+		// Atto annullato durante la pubblicazione: il periodo effettivo termina il giorno dell'annullamento.
+		$fine     = $p['end'];
+		$totali   = $p['totali'];
+		$ritirato = false;
+		if ( $ann && $ann['data'] && $ann['data'] < $p['end'] ) {
+			if ( $ann['data'] < $p['start'] ) {
+				if ( ! $avviso ) { wp_die( 'L\'atto è stato annullato prima dell\'inizio della pubblicazione: non c\'è un periodo da attestare.', $doc, array( 'response' => 403 ) ); }
+			} else {
+				$fine     = $ann['data'];
+				$totali   = intval( $p['start']->diff( $fine )->days ) + 1;
+				$ritirato = true;
+				$in_corso = false;
+			}
+		}
 
 		$s        = self::settings();
 		$ente     = get_bloginfo( 'name' );
@@ -432,12 +633,33 @@ final class PA_Albo_Pretorio {
 		$numero   = trim( wp_strip_all_tags( $row[ self::$c['num'] ] ) );
 		$data_del = trim( wp_strip_all_tags( $row[ self::$c['delib'] ] ) );
 		$oggetto  = trim( wp_strip_all_tags( $row[ self::$c['ogg'] ] ) );
+		$imp      = self::impronta( $tid, $num, $row, true );
 		$oggi     = new DateTimeImmutable( 'today', wp_timezone() );
+		$sito     = preg_replace( '#^https?://#', '', home_url() );
+		$dal      = '<strong>' . esc_html( self::fmt( $p['start'] ) ) . '</strong>';
+		$al       = '<strong>' . esc_html( self::fmt( $fine ) ) . '</strong>' . ( $ritirato ? ' (giorno dell\'annullamento)' : '' );
+		$giorni   = '<strong>' . intval( $totali ) . ( 1 === $totali ? ' giorno' : ' giorni consecutivi' ) . '</strong>';
+		$proroga  = $ritirato ? 0 : $p['proroga']; // ritirato prima della scadenza: la proroga non si è applicata
+		$pror_txt = $proroga ? ', comprensivi di ' . intval( $proroga ) . ( 1 === $proroga ? ' giorno' : ' giorni' ) . ' di proroga per interruzione del servizio di pubblicazione' : '';
+		$albo     = 'all\'Albo Pretorio on line dell\'Ente, accessibile all\'indirizzo <strong>' . esc_html( $sito ) . '</strong>,';
+		$femm     = preg_match( '/^(dott\.?ssa|sig\.?ra|avv\.?ta|prof\.?ssa|rag\.?\s*ssa|ing\.?\s*ssa)/i', trim( $s['responsabile'] ) );
+		$ruolo    = trim( preg_replace( "/^(il|la|lo|l')\s*/iu", '', (string) $s['qualifica'] ) );
+		$chi      = ( $femm ? 'La sottoscritta' : 'Il sottoscritto' ) . ( $s['responsabile'] ? ' ' . esc_html( $s['responsabile'] ) : '' ) . ', in qualità di ' . esc_html( $ruolo ? $ruolo : 'Responsabile della pubblicazione' ) . ',';
+
+		if ( $avviso ) {
+			$verbo = $futuro ? 'sarà pubblicato' : ( $in_corso ? 'è pubblicato' : 'è stato pubblicato' );
+			$testo = 'Si rende noto che ' . $albo . ' ' . $verbo . ' dal ' . $dal . ' al ' . $al . ', per ' . $giorni . esc_html( $pror_txt ) . ', il seguente atto:';
+		} elseif ( $in_corso ) {
+			$testo = $chi . ' <strong>attesta</strong> che l\'atto di seguito indicato è pubblicato ' . $albo . ' dal ' . $dal . ' e vi resterà pubblicato fino al ' . $al . ', per ' . $giorni . esc_html( $pror_txt ) . ':';
+		} else {
+			$testo = $chi . ' <strong>attesta</strong> che l\'atto di seguito indicato è stato pubblicato ' . $albo . ' dal ' . $dal . ' al ' . $al . ', per ' . $giorni . esc_html( $pror_txt ) . ':';
+		}
+
 		nocache_headers();
 		header( 'Content-Type: text/html; charset=utf-8' );
 		?><!DOCTYPE html>
 <html lang="it"><head><meta charset="utf-8"><meta name="robots" content="noindex">
-<title>Relata di pubblicazione – Atto n. <?php echo esc_html( $numero ); ?></title>
+<title><?php echo esc_html( $doc ); ?> – Atto n. <?php echo esc_html( $numero ); ?></title>
 <style>
 @page{size:A4;margin:22mm 20mm}
 body{font-family:"Titillium Web",Arial,sans-serif;color:#1a1a1a;max-width:760px;margin:24px auto;padding:0 24px;font-size:16px;line-height:1.55}
@@ -450,6 +672,9 @@ h1{text-align:center;font-size:20px;letter-spacing:.06em;margin:24px 0 6px}
 table{width:100%;border-collapse:collapse;margin:16px 0 22px;font-size:15px}
 th,td{border:1px solid #9aa5b1;padding:8px 10px;text-align:left;vertical-align:top}
 th{background:#eef2f6;width:34%}
+td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:break-all}
+.avviso-ann{border:2px solid #5b2468;color:#5b2468;padding:8px 12px;margin:0 0 18px;font-weight:700;text-align:center}
+.warn{color:#8a1c12;font-weight:700}
 .firma{margin-top:48px;display:flex;justify-content:space-between;align-items:flex-end}
 .firma .r{text-align:center;min-width:280px}
 .firma .linea{border-top:1px solid #333;margin-top:56px;padding-top:4px;font-size:13px;color:#444}
@@ -464,29 +689,42 @@ th{background:#eef2f6;width:34%}
 	<div><div class="ente"><?php echo esc_html( $ente ); ?></div>
 	<div class="dati"><?php echo esc_html( $ind ); ?><?php echo $cf ? ' · C.F. ' . esc_html( $cf ) : ''; ?><?php echo $pec ? ' · PEC ' . esc_html( $pec ) : ''; ?></div></div>
 </header>
-<h1>RELATA DI PUBBLICAZIONE</h1>
+<h1><?php echo esc_html( strtoupper( $doc ) ); ?></h1>
 <div class="sub">Albo Pretorio on line – art. 32 della Legge 18 giugno 2009, n. 69</div>
-<p><?php
-	$femm  = preg_match( '/^(dott\.?ssa|sig\.?ra|avv\.?ta|prof\.?ssa|rag\.?\s*ssa|ing\.?\s*ssa)/i', trim( $s['responsabile'] ) );
-	$ruolo = trim( preg_replace( "/^(il|la|lo|l')\s*/iu", '', (string) $s['qualifica'] ) );
-	echo ( $femm ? 'La sottoscritta' : 'Il sottoscritto' ) . ( $s['responsabile'] ? ' ' . esc_html( $s['responsabile'] ) : '' ) . ', in qualità di ' . esc_html( $ruolo ? $ruolo : 'Responsabile della pubblicazione' ) . ',';
-?> <strong>attesta</strong> che l'atto di seguito indicato <?php if ( $in_corso ) : ?>è pubblicato all'Albo Pretorio on line dell'Ente, accessibile all'indirizzo <strong><?php echo esc_html( preg_replace( '#^https?://#', '', home_url() ) ); ?></strong>, dal <strong><?php echo esc_html( self::fmt( $p['start'] ) ); ?></strong> e vi resterà pubblicato fino al <strong><?php echo esc_html( self::fmt( $p['end'] ) ); ?></strong>, per <strong><?php echo intval( $p['effettivi'] ); ?> giorni consecutivi</strong>:<?php else : ?>è stato pubblicato all'Albo Pretorio on line dell'Ente, accessibile all'indirizzo <strong><?php echo esc_html( preg_replace( '#^https?://#', '', home_url() ) ); ?></strong>, per <strong><?php echo intval( $p['effettivi'] ); ?> giorni consecutivi</strong>:<?php endif; ?></p>
+<?php if ( $ann ) : ?><div class="avviso-ann">ATTO ANNULLATO<?php echo $ann['data'] ? ' IL ' . esc_html( self::fmt( $ann['data'] ) ) : ''; ?></div><?php endif; ?>
+<p><?php echo $testo; // phpcs:ignore -- già sanificato sopra ?></p>
 <table>
 	<tr><th>Atto</th><td><?php echo esc_html( $s['tipo_atto'] ); ?> n. <?php echo esc_html( $numero ); ?></td></tr>
 	<?php if ( $data_del ) : ?><tr><th>Data dell'atto</th><td><?php echo esc_html( $data_del ); ?></td></tr><?php endif; ?>
 	<tr><th>Oggetto</th><td><?php echo esc_html( $oggetto ); ?></td></tr>
-	<tr><th>Periodo di pubblicazione<?php echo $in_corso ? ' previsto' : ''; ?></th><td>dal <strong><?php echo esc_html( self::fmt( $p['start'] ) ); ?></strong> al <strong><?php echo esc_html( self::fmt( $p['end'] ) ); ?></strong></td></tr>
-	<tr><th>Durata</th><td><?php echo intval( $p['effettivi'] ); ?> giorni (durata prevista: <?php echo intval( $p['giorni'] ); ?> giorni)</td></tr>
+	<tr><th>Periodo di pubblicazione<?php echo ( $in_corso || $futuro ) ? ' previsto' : ''; ?></th><td>dal <strong><?php echo esc_html( self::fmt( $p['start'] ) ); ?></strong> al <strong><?php echo esc_html( self::fmt( $fine ) ); ?></strong><?php echo $ritirato ? '<br><small>ritirato per annullamento; la scadenza prevista era il ' . esc_html( self::fmt( $p['end'] ) ) . '</small>' : ''; ?></td></tr>
+	<tr><th>Durata</th><td><?php echo intval( $totali ); ?> giorni (durata prevista: <?php echo intval( $p['giorni'] ); ?> giorni<?php echo $proroga ? '; proroga: ' . intval( $proroga ) . ( 1 === $proroga ? ' giorno' : ' giorni' ) : ''; ?>)</td></tr>
+	<?php if ( $proroga ) : ?><tr><th>Interruzione del servizio di pubblicazione</th><td><?php
+		$righe = array();
+		foreach ( $p['interruzioni'] as $int ) {
+			$righe[] = ( $int['dal'] == $int['al'] ? 'il ' . esc_html( self::fmt( $int['dal'] ) ) : 'dal ' . esc_html( self::fmt( $int['dal'] ) ) . ' al ' . esc_html( self::fmt( $int['al'] ) ) ) . ( $int['nota'] ? ' (' . esc_html( $int['nota'] ) . ')' : '' );
+		}
+		echo implode( '<br>', $righe ) . '<br><small>Il periodo di pubblicazione è stato prorogato di altrettanti giorni.</small>';
+	?></td></tr><?php endif; ?>
+	<?php if ( $ann ) : ?><tr><th>Annullamento</th><td><?php echo $ann['data'] ? 'Atto annullato il <strong>' . esc_html( self::fmt( $ann['data'] ) ) . '</strong>' : 'Atto annullato'; ?><?php echo $ann['motivo'] ? '<br>Motivazione: ' . esc_html( $ann['motivo'] ) : ''; ?></td></tr><?php endif; ?>
+	<?php if ( $imp ) : ?>
+	<tr><th>Documento pubblicato</th><td><?php echo esc_html( $imp['file'] ); ?><?php echo $imp['bytes'] ? ' (' . esc_html( size_format( $imp['bytes'], $imp['bytes'] < 1024 ? 0 : 1 ) ) . ')' : ''; ?></td></tr>
+	<?php if ( $imp['sha256'] ) : ?><tr><th>Impronta SHA-256</th><td class="hash"><?php echo esc_html( $imp['sha256'] ); ?><?php if ( $imp['modificato'] ) : ?><br><span class="warn">Attenzione: il file presente oggi nel sito è diverso da quello pubblicato (impronta attuale <?php echo esc_html( $imp['attuale'] ); ?>).</span><?php elseif ( ! $imp['locale'] ) : ?><br><span class="warn">Il file non è più presente nel sito: l'impronta è quella registrata alla pubblicazione.</span><?php endif; ?></td></tr><?php endif; ?>
+	<?php endif; ?>
 </table>
 <div class="firma">
 	<div><?php echo esc_html( $s['luogo'] ); ?>, <?php echo esc_html( self::fmt( $oggi ) ); ?></div>
 	<div class="r"><?php echo esc_html( $s['qualifica'] ); ?><br><strong><?php echo esc_html( $s['responsabile'] ); ?></strong>
 	<div class="linea">(firma)</div></div>
 </div>
-<div class="note"><?php if ( $in_corso ) : ?>Attestazione rilasciata durante il periodo di pubblicazione, con indicazione del periodo previsto. Al termine della pubblicazione è disponibile la relata definitiva. <?php endif; ?>Documento generato dal sistema di gestione dell'Albo Pretorio on line il <?php echo esc_html( self::fmt( $oggi ) ); ?>.</div>
+<div class="note"><?php if ( ! $avviso && $in_corso ) : ?>Attestazione rilasciata durante il periodo di pubblicazione, con indicazione del periodo previsto. Al termine della pubblicazione è disponibile la relata definitiva. <?php endif; ?><?php if ( $imp && $imp['sha256'] ) : ?>L'impronta SHA-256 identifica in modo univoco il file pubblicato: si può verificare calcolandola sul file scaricato. <?php endif; ?>Documento generato dal sistema di gestione dell'Albo Pretorio on line il <?php echo esc_html( self::fmt( $oggi ) ); ?>.</div>
 </body></html>
 		<?php
 		exit;
+	}
+
+	public static function avviso_url( $tid, $num ) {
+		return add_query_arg( array( 'pa_avviso' => 1, 't' => $tid, 'n' => rawurlencode( $num ) ), home_url( '/' ) );
 	}
 
 	public static function relata_url( $tid, $num ) {
@@ -502,22 +740,25 @@ th{background:#eef2f6;width:34%}
 
 	public static function page_relate() {
 		if ( ! current_user_can( 'edit_posts' ) ) { return; }
-		echo '<div class="wrap"><h1>Relate di pubblicazione</h1><p>Elenco degli atti pubblicati all\'Albo Pretorio. La relata è disponibile al termine del periodo di pubblicazione; gli atti con date da verificare vanno prima corretti nella tabella.</p>';
+		echo '<div class="wrap"><h1>Relate di pubblicazione</h1><p>Elenco degli atti pubblicati all\'Albo Pretorio. L\'<strong>avviso di pubblicazione</strong> si può stampare in qualsiasi momento; la <strong>relata</strong> è disponibile dal primo giorno di pubblicazione (definitiva al termine del periodo). Gli atti con date da verificare vanno prima corretti nella tabella.</p>';
 		foreach ( self::tabelle() as $tid ) {
 			$t = TablePress::$model_table->load( intval( $tid ), true, false );
 			if ( is_wp_error( $t ) ) { continue; }
 			self::usa( $t['data'][0] ?? array() );
 			$pid = self::post_della_tabella( $tid );
-			echo '<h2>' . esc_html( $t['name'] ) . '</h2>' . ( $pid ? '<p>Pagina <a href="' . esc_url( get_permalink( $pid ) ) . '" target="_blank">' . esc_html( get_the_title( $pid ) ) . '</a> – visite: <strong>' . number_format_i18n( self::conta_visite( $pid ) ) . '</strong></p>' : '' ) . '<table class="widefat striped"><thead><tr><th style="width:90px">Numero</th><th>Oggetto</th><th style="width:210px">Pubblicazione</th><th style="width:170px">Stato</th><th style="width:90px">Download</th><th style="width:150px">Relata</th></tr></thead><tbody>';
+			echo '<h2>' . esc_html( $t['name'] ) . '</h2>' . ( $pid ? '<p>Pagina <a href="' . esc_url( get_permalink( $pid ) ) . '" target="_blank">' . esc_html( get_the_title( $pid ) ) . '</a> – visite: <strong>' . number_format_i18n( self::conta_visite( $pid ) ) . '</strong></p>' : '' ) . '<table class="widefat striped"><thead><tr><th style="width:90px">Numero</th><th>Oggetto</th><th style="width:210px">Pubblicazione</th><th style="width:170px">Stato</th><th style="width:90px">Download</th><th style="width:250px">Documenti</th></tr></thead><tbody>';
 			foreach ( $t['data'] as $i => $row ) {
 				if ( 0 === $i ) { continue; }
 				$num = trim( wp_strip_all_tags( $row[ self::$c['num'] ] ) );
 				$p   = self::periodo( $row );
-				$per = $p ? 'dal ' . self::fmt( $p['start'] ) . ' al ' . self::fmt( $p['end'] ) : '—';
-				$st  = ! $p ? 'Data di pubblicazione mancante' : array( 'corso' => 'In pubblicazione', 'futuro' => 'Non ancora pubblicato', 'verifica' => 'Date da verificare', 'concluso' => 'Conclusa' )[ $p['stato'] ];
+				$per = $p ? 'dal ' . self::fmt( $p['start'] ) . ' al ' . self::fmt( $p['end'] ) . ( $p['proroga'] ? ' (prorogato di ' . $p['proroga'] . ' gg)' : '' ) : '—';
+				$st  = ! $p ? 'Data di pubblicazione mancante' : array( 'corso' => 'In pubblicazione', 'futuro' => 'Non ancora pubblicato', 'verifica' => 'Date da verificare', 'concluso' => 'Conclusa', 'annullato' => 'Annullato' )[ $p['stato'] ];
 				$btn = '—';
-				if ( $p && ! $p['anomalia'] && 'concluso' === $p['stato'] ) { $btn = '<a class="button button-small" target="_blank" href="' . esc_url( self::relata_url( $tid, $num ) ) . '">Stampa relata</a>'; }
-				if ( $p && ! $p['anomalia'] && 'corso' === $p['stato'] ) { $btn = '<a class="button button-small" target="_blank" href="' . esc_url( self::relata_url( $tid, $num ) ) . '" title="Relata con il periodo di pubblicazione previsto">Stampa relata (periodo previsto)</a>'; }
+				if ( $p && ! $p['anomalia'] ) {
+					$btn = '<a class="button button-small" target="_blank" href="' . esc_url( self::avviso_url( $tid, $num ) ) . '">Avviso</a> ';
+					if ( in_array( $p['stato'], array( 'concluso', 'annullato' ), true ) ) { $btn .= '<a class="button button-small button-primary" target="_blank" href="' . esc_url( self::relata_url( $tid, $num ) ) . '">Relata</a>'; }
+					if ( 'corso' === $p['stato'] ) { $btn .= '<a class="button button-small" target="_blank" href="' . esc_url( self::relata_url( $tid, $num ) ) . '" title="Relata con il periodo di pubblicazione previsto">Relata (periodo previsto)</a>'; }
+				}
 				echo '<tr><td>' . esc_html( $num ) . '</td><td>' . esc_html( wp_strip_all_tags( $row[ self::$c['ogg'] ] ) ) . '</td><td>' . esc_html( $per ) . '</td><td>' . esc_html( $st ) . '</td><td>' . number_format_i18n( self::conta_download( $tid, $num ) ) . '</td><td>' . $btn . '</td></tr>';
 			}
 			echo '</tbody></table>';
@@ -546,6 +787,7 @@ th{background:#eef2f6;width:34%}
 				'intestazione'  => sanitize_text_field( $v['intestazione'] ?? '' ),
 				'visite'        => empty( $v['visite'] ) ? 0 : 1,
 				'redirect'      => sanitize_textarea_field( $v['redirect'] ?? '' ),
+				'interruzioni'  => sanitize_textarea_field( $v['interruzioni'] ?? '' ),
 			);
 		} ) );
 	}
@@ -559,6 +801,7 @@ th{background:#eef2f6;width:34%}
 			<tr><th><label for="t">Tabelle TablePress dell'Albo (ID separati da virgola)</label></th><td><input id="t" name="<?php echo self::OPT; ?>[tabelle]" value="<?php echo esc_attr( $s['tabelle'] ); ?>" class="regular-text"></td></tr>
 			<tr><th><label for="g">Giorni di pubblicazione ordinari</label></th><td><input id="g" type="number" min="1" name="<?php echo self::OPT; ?>[giorni]" value="<?php echo esc_attr( $s['giorni'] ); ?>"></td></tr>
 			<tr><th><label for="rg">Durata per tipologia di atto</label></th><td><textarea id="rg" rows="6" cols="60" name="<?php echo self::OPT; ?>[regole]"><?php echo esc_textarea( $s['regole'] ); ?></textarea><p class="description">Una regola per riga, nella forma <code>testo contenuto nell'oggetto = giorni</code>. Esempi: <code>conto consuntivo = 30</code>, <code>bilancio di previsione = 15</code>, <code>avviso d'asta = 30</code>. Vale la prima regola che corrisponde; se nessuna corrisponde si usano i giorni ordinari. Per un singolo atto si può sempre scrivere a mano la data di ritiro nella tabella.</p></td></tr>
+			<tr><th><label for="it">Interruzioni del servizio di pubblicazione</label></th><td><textarea id="it" rows="3" cols="60" name="<?php echo self::OPT; ?>[interruzioni]"><?php echo esc_textarea( $s['interruzioni'] ); ?></textarea><p class="description">Giorni in cui l'Albo on line non è stato consultabile, uno per riga: <code>gg/mm/aaaa</code> oppure <code>gg/mm/aaaa - gg/mm/aaaa</code>, con una nota facoltativa dopo <code>=</code>. Es. <code>03/02/2027 - 04/02/2027 = guasto del server</code>. Gli atti pubblicati in quei giorni vengono <strong>prorogati</strong> di altrettanti giorni e la proroga è indicata nella relata.</p></td></tr>
 			<tr><th><label for="q">Qualifica del firmatario</label></th><td><input id="q" name="<?php echo self::OPT; ?>[qualifica]" value="<?php echo esc_attr( $s['qualifica'] ); ?>" class="regular-text"></td></tr>
 			<tr><th><label for="r">Nome del Responsabile della pubblicazione</label></th><td><input id="r" name="<?php echo self::OPT; ?>[responsabile]" value="<?php echo esc_attr( $s['responsabile'] ); ?>" class="regular-text"></td></tr>
 			<tr><th><label for="l">Luogo</label></th><td><input id="l" name="<?php echo self::OPT; ?>[luogo]" value="<?php echo esc_attr( $s['luogo'] ); ?>"></td></tr>
@@ -573,7 +816,9 @@ th{background:#eef2f6;width:34%}
 			<li>Al <strong>salvataggio della tabella</strong> la data di ritiro viene scritta automaticamente nella cella. Per una durata diversa basta scrivere nella cella il numero di giorni (es. <code>30</code> oppure <code>45 gg</code>): al salvataggio diventa la data corrispondente.</li>
 			<li>Se la data di ritiro è già scritta per esteso, vale quella (dato storico) e non viene modificata.</li>
 			<li>Nel sito pubblico la tabella mostra la colonna "Stato"; al termine del periodo l'allegato non è più scaricabile e resta solo l'oggetto dell'atto.</li>
-			<li>Le relate di pubblicazione si stampano dal menu <strong>Albo Pretorio › Relate di pubblicazione</strong>, visibile solo a chi accede al pannello.</li>
+			<li>Le relate e gli avvisi di pubblicazione si stampano dal menu <strong>Albo Pretorio › Relate di pubblicazione</strong>, visibile solo a chi accede al pannello. Nella relata compare l'<strong>impronta SHA-256</strong> del documento pubblicato, registrata al salvataggio della tabella.</li>
+			<li><strong>Annullamento</strong>: aggiungi alla tabella una colonna con titolo <code>ANNULLAMENTO</code> (prima della colonna dell'allegato) e scrivi nella cella dell'atto il motivo. Al salvataggio viene aggiunta la data; l'atto compare come "Atto annullato" e l'allegato non è più scaricabile.</li>
+			<li><strong>Albo corrente e storico</strong>: nello shortcode aggiungi <code>mostra="corso"</code> per i soli atti in pubblicazione o <code>mostra="storico"</code> per quelli conclusi o annullati.</li>
 		</ul>
 		<h2>Date da verificare</h2><p>Atti con data di ritiro precedente alla pubblicazione o con un periodo più breve di quello previsto. Per questi atti la relata non viene generata finché la data non è corretta.</p>
 		<?php self::anomalie(); ?>
@@ -596,7 +841,7 @@ th{background:#eef2f6;width:34%}
 					continue;
 				}
 				if ( $p['anomalia'] ) {
-					$righe[] = array( $tid, $row[0], 'dal ' . self::fmt( $p['start'] ) . ' al ' . self::fmt( $p['end'] ) . ( $p['end'] < $p['start'] ? ' – il ritiro è precedente alla pubblicazione' : ' = ' . $p['effettivi'] . ' giorni, meno dei ' . $p['giorni'] . ' previsti' ), 'ritiro minimo: ' . self::fmt( $p['calc_end'] ) );
+					$righe[] = array( $tid, $row[0], 'dal ' . self::fmt( $p['start'] ) . ' al ' . self::fmt( $p['base_end'] ) . ( $p['base_end'] < $p['start'] ? ' – il ritiro è precedente alla pubblicazione' : ' = ' . $p['effettivi'] . ' giorni, meno dei ' . $p['giorni'] . ' previsti' ), 'ritiro minimo: ' . self::fmt( $p['calc_end'] ) );
 				}
 			}
 		}
