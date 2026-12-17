@@ -1,7 +1,7 @@
 # PA – Albo Pretorio on line · plugin per WordPress
 
 ![WordPress](https://img.shields.io/badge/WordPress-plugin-21759B?logo=wordpress&logoColor=white)
-![Versione](https://img.shields.io/badge/versione-2.6.0-0066cc)
+![Versione](https://img.shields.io/badge/versione-2.6.1-0066cc)
 ![Richiede](https://img.shields.io/badge/richiede-TablePress%20(gratuito)-2a7a3b)
 ![PA](https://img.shields.io/badge/per-Pubbliche%20Amministrazioni-003a75)
 
@@ -276,11 +276,28 @@ Da quel momento:
 Tutte le date dell'Albo (quando inizia e finisce una pubblicazione, quando compare un atto programmato, la data delle relate) dipendono da **che giorno è oggi**. Il plugin evita gli errori dovuti ai server:
 
 - **Fuso orario sempre italiano.** Il plugin usa sempre **Europe/Rome**, con il passaggio automatico all'**ora legale**, anche se WordPress o il server sono impostati su un altro fuso. Molti siti sono rimasti sul fuso UTC predefinito: in quel caso, senza questa correzione, il "nuovo giorno" arriverebbe all'01:00 o alle 02:00 invece che a mezzanotte.
-- **Controllo dell'orologio del server.** Ogni ora il plugin confronta l'orologio del server con l'ora esatta, letta da fonti affidabili: per prima l'**INRIM** (l'Istituto Nazionale di Ricerca Metrologica, che diffonde l'ora ufficiale italiana) e, come riserva, altri server pubblici. Se l'orologio del server è sfasato, il plugin **corregge da solo** l'ora che usa.
-- **Riquadro "Data e ora"** in *Albo Pretorio › Impostazioni*: mostra l'ora usata dall'Albo, l'orologio del server, l'eventuale sfasamento, l'ultima verifica e il pulsante **Verifica ora**. Se il fuso di WordPress non è Roma, lo segnala. Non influisce sull'Albo, ma conviene correggerlo per il resto del sito.
+- **Controllo dell'orologio del server.** Ogni ora il plugin confronta l'orologio del server con l'ora esatta, letta dal **sito di riferimento** (predefinito: l'**INRIM**, l'Istituto Nazionale di Ricerca Metrologica, che realizza l'ora legale italiana UTC(IT)). Se il sito di riferimento non risponde, usa il **sito di riserva**. Se l'orologio del server è sfasato, il plugin **corregge da solo** l'ora che usa.
+- **Riquadro "Data e ora"** in *Albo Pretorio › Impostazioni*: mostra l'ora usata dall'Albo, l'orologio del server, l'eventuale sfasamento, l'ultima verifica con il sito usato e il pulsante **Verifica ora**. Ci sono anche i **link ai siti di riferimento e di riserva**, per un confronto a colpo d'occhio. Se il fuso di WordPress non è Roma, lo segnala. Non influisce sull'Albo, ma conviene correggerlo per il resto del sito.
 - Se il server non riesce a raggiungere le fonti dell'ora esatta (ad esempio per un firewall), il plugin continua a funzionare con l'ultimo sfasamento noto o con l'orologio del server, e lo segnala nel riquadro.
 
-Abbiamo provato il plugin con WordPress impostato su UTC e l'ora simulata alle **00:30 italiane del 05/02/2027**: gli atti programmati per il 05/02 sono comparsi subito, mentre WordPress da solo avrebbe considerato ancora il 04/02.
+### Sito di riferimento e sito di riserva per l'ora
+
+In **Albo Pretorio › Impostazioni** ci sono due campi per scegliere da dove il plugin legge l'ora esatta:
+
+| Campo | Predefinito | A cosa serve |
+|---|---|---|
+| **Sito di riferimento per l'ora** | `https://www.inrim.it/` (INRIM) | Il sito interrogato ogni ora. Se lo lasci vuoto si torna all'INRIM. |
+| **Sito di riserva per l'ora** | `https://www.google.com/` | Usato **solo** se il sito di riferimento non risponde. Lascialo vuoto per non usare una riserva. |
+
+![Campi per il sito di riferimento e il sito di riserva dell'ora](img/screenshot/14-siti-ora.png)
+
+- Va inserito l'indirizzo di un **sito web** (`https://…`). Il plugin legge l'ora dalla risposta del sito, quindi non serve un server NTP. Se scrivi solo `www.inrim.it`, il plugin aggiunge `https://` da solo. Indirizzi non validi vengono ignorati e si torna al predefinito.
+- Scegli siti **affidabili e sempre raggiungibili**, come grandi siti istituzionali o di servizi pubblici. Il consiglio è lasciare l'INRIM come riferimento.
+- Quando cambi uno dei due siti, la verifica riparte la prima volta che riapri le Impostazioni. Nel riquadro *Data e ora* vedi quale sito ha risposto. Se ha risposto la riserva, compare *"sito di riserva: il sito di riferimento non ha risposto"*.
+
+> 💡 La soluzione migliore resta far sincronizzare l'orologio del server ai server NTP dell'INRIM (`ntp1.inrim.it`, `ntp2.inrim.it`, `time.inrim.it`): chiedilo al tuo hosting o al CED. Così l'ora è giusta per tutto il sito, e il plugin resta una protezione in più.
+
+Abbiamo provato il plugin con WordPress impostato su UTC e l'ora simulata alle **00:30 italiane del 05/02/2027**: gli atti programmati per il 05/02 sono comparsi subito, mentre WordPress da solo avrebbe considerato ancora il 04/02. Abbiamo provato anche il caso in cui il sito di riferimento non è raggiungibile: il plugin ha usato il sito di riserva, ha rilevato l'orologio del server avanti di 7 minuti e ha corretto l'ora da solo.
 
 ---
 
@@ -302,6 +319,8 @@ Ogni ente adatta il plugin **al proprio sito e ai propri amministratori** dal me
 | **Tipo di atto nella relata** | Come viene chiamato l'atto | `Deliberazione della Giunta Comunale`, `Determinazione` |
 | **Dati dell'Ente** | Indirizzo, C.F. e PEC nell'intestazione | `P.zza Municipio 1 – Roma · C.F. … · PEC …` |
 | **Atti programmati** | Se spuntato, il pubblico vede gli atti programmati (senza allegato) | non spuntato *(consigliato)* |
+| **Sito di riferimento per l'ora** | Da dove si legge l'ora esatta | `https://www.inrim.it/` *(predefinito)* |
+| **Sito di riserva per l'ora** | Usato se il riferimento non risponde | `https://www.google.com/` *(predefinito)* |
 | **Contatore visite** | Mostra "Visite: N" sotto gli articoli | attivo / disattivo |
 | **Vecchi indirizzi dell'Albo** | Reindirizza i link del vecchio Albo | `/albo-vecchio/ = /albo-pretorio/` |
 
@@ -374,6 +393,12 @@ Sì: inseriscili da *Albo Pretorio › Nuovo atto* con la data di pubblicazione 
 **L'orologio del server è sbagliato: le date saranno giuste?**
 Sì. Il plugin usa sempre l'ora italiana e corregge lo sfasamento del server (vedi il [punto 10](#10-data-e-ora-italiana)). Puoi controllarlo nel riquadro *Data e ora* in Impostazioni.
 
+**Posso usare un sito diverso dall'INRIM per l'ora?**
+Sì: in *Impostazioni* cambia **Sito di riferimento per l'ora** e, se vuoi, **Sito di riserva per l'ora**. Usa siti https affidabili. Se svuoti il riferimento, si torna all'INRIM.
+
+**Nel riquadro "Data e ora" c'è scritto che la verifica non è riuscita.**
+Probabilmente il server del sito non può collegarsi a internet verso l'esterno (firewall dell'hosting). L'Albo funziona lo stesso con l'orologio del server. Chiedi all'hosting di permettere le connessioni https in uscita verso il sito di riferimento, oppure di sincronizzare il server con i server NTP dell'INRIM.
+
 **Ho annullato un atto per errore.**
 Svuota la cella ANNULLAMENTO e salva: l'atto torna nel suo stato normale.
 
@@ -401,6 +426,12 @@ Le schermate vengono da un sito WordPress di prova (*Comune di Esempio*) con il 
 | [Albo storico](img/screenshot/11-albo-storico.png) | shortcode con `mostra="storico"` |
 | [Nuovo atto e atti programmati](img/screenshot/12-nuovo-atto.png) | *Albo Pretorio › Nuovo atto* |
 | [Atti programmati visti da chi accede al pannello](img/screenshot/13-anteprima-redattori.png) | pagina dell'Albo, da collegati |
+| [Siti di riferimento per l'ora](img/screenshot/14-siti-ora.png) | *Albo Pretorio › Impostazioni* |
+
+### Novità della versione 2.6.1
+
+- **Sito di riferimento per l'ora** (predefinito INRIM) e **sito di riserva** impostabili da *Impostazioni*
+- Nel riquadro *Data e ora*: link ai due siti per il confronto, indicazione del sito che ha risposto, verifica immediata dopo la modifica
 
 ### Novità della versione 2.6.0
 

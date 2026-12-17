@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PA – Albo Pretorio on line
  * Description: Albo Pretorio per enti pubblici su tabelle TablePress: stato della pubblicazione, data di ritiro calcolata (giorni ordinari e regole per tipologia), proroga automatica per interruzione del servizio, annullamento degli atti, atti non più scaricabili a fine pubblicazione, relata e avviso di pubblicazione stampabili (solo area riservata) con impronta SHA-256 degli allegati, caricamento degli atti con pubblicazione programmata, albo corrente e storico, contatori di visite e download, impaginazione e stampa delle tabelle. Shortcode: [albo_pretorio tabella="ID" titolo="Albo Pretorio 2027" mostra="tutti|corso|storico"].
- * Version: 2.6.0
+ * Version: 2.6.1
  * Author: Gaetano D'Andrea
  * Requires Plugins: tablepress
  * Text Domain: pa-albo
@@ -98,6 +98,7 @@ final class PA_Albo_Pretorio {
 		add_action( 'admin_post_pa_albo_nuovo', array( __CLASS__, 'salva_nuovo' ) );
 		add_action( 'pa_albo_verifica_orologio', array( __CLASS__, 'verifica_orologio' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica_orologio' ) );
+		add_action( 'update_option_' . self::OPT, array( __CLASS__, 'dopo_salvataggio' ), 10, 2 );
 	}
 
 	/** Reindirizza (301) i vecchi indirizzi dell'Albo indicati nelle impostazioni, una riga "vecchio = nuovo". */
@@ -139,6 +140,10 @@ final class PA_Albo_Pretorio {
 
 	const OPT_OROLOGIO = 'pa_albo_orologio';
 
+	/** Sito di riferimento predefinito per l'ora esatta: INRIM, che realizza l'ora legale italiana UTC(IT). */
+	const FONTE_ORA = 'https://www.inrim.it/';
+	const FONTE_ORA_RISERVA = 'https://www.google.com/';
+
 	/**
 	 * Fuso orario dell'Albo: sempre Europe/Rome (ora legale compresa),
 	 * qualunque sia il fuso impostato in WordPress o sul server.
@@ -166,11 +171,14 @@ final class PA_Albo_Pretorio {
 	}
 
 	/**
-	 * Fonti dell'ora esatta: si legge l'intestazione HTTP "Date" di server affidabili
-	 * (INRIM, l'Istituto che diffonde l'ora legale italiana, e altri come riserva).
+	 * Fonti dell'ora esatta: si legge l'intestazione HTTP "Date" del sito di riferimento
+	 * (predefinito INRIM, l'Istituto che diffonde l'ora legale italiana) e, se non risponde, del sito di riserva.
+	 * Entrambi si impostano in Albo Pretorio › Impostazioni.
 	 */
 	public static function fonti_orario() {
-		return apply_filters( 'pa_albo_fonti_orario', array( 'https://www.inrim.it/', 'https://www.google.com/', 'https://www.cloudflare.com/' ) );
+		$s = self::settings();
+		$fonti = array_values( array_unique( array_filter( array( $s['fonte_ora'] ? $s['fonte_ora'] : self::FONTE_ORA, $s['fonte_ora_riserva'] ) ) ) );
+		return apply_filters( 'pa_albo_fonti_orario', $fonti );
 	}
 
 	/**
@@ -179,7 +187,7 @@ final class PA_Albo_Pretorio {
 	 */
 	public static function verifica_orologio() {
 		$esito = array( 'verificato' => self::adesso()->format( 'Y-m-d H:i:s' ), 'fonte' => '', 'scarto' => self::scarto(), 'ok' => false );
-		foreach ( self::fonti_orario() as $url ) {
+		foreach ( self::fonti_orario() as $n => $url ) {
 			$t0  = microtime( true );
 			$res = wp_remote_head( $url, array( 'timeout' => 5, 'redirection' => 0, 'sslverify' => true ) );
 			$t1  = microtime( true );
@@ -189,7 +197,7 @@ final class PA_Albo_Pretorio {
 			if ( ! $ts || $ts < 1700000000 ) { continue; }
 			// L'ora della fonte corrisponde a metà della richiesta.
 			$scarto = (int) round( $ts + 0.5 - ( $t0 + $t1 ) / 2 );
-			$esito  = array( 'scarto' => abs( $scarto ) <= 2 ? 0 : $scarto, 'fonte' => wp_parse_url( $url, PHP_URL_HOST ), 'ok' => true );
+			$esito  = array( 'scarto' => abs( $scarto ) <= 2 ? 0 : $scarto, 'fonte' => wp_parse_url( $url, PHP_URL_HOST ), 'riserva' => $n > 0 ? 1 : 0, 'ok' => true );
 			update_option( self::OPT_OROLOGIO, $esito, false );
 			$esito['verificato'] = self::adesso()->format( 'Y-m-d H:i:s' );
 			$esito['ts'] = time();
@@ -208,6 +216,28 @@ final class PA_Albo_Pretorio {
 		if ( ! wp_next_scheduled( 'pa_albo_verifica_orologio' ) ) { wp_schedule_event( time() + 60, 'hourly', 'pa_albo_verifica_orologio' ); }
 	}
 
+	/** Indirizzo di un sito per l'ora: solo http/https; vuoto -> valore predefinito. */
+	public static function url_fonte( $url, $predefinito ) {
+		$url = trim( (string) $url );
+		if ( '' === $url ) { return $predefinito; }
+		if ( preg_match( '#^[a-z][a-z0-9+.\-]*:#i', $url ) && ! preg_match( '#^https?://#i', $url ) ) { return $predefinito; } // solo http/https
+		if ( ! preg_match( '#^https?://#i', $url ) ) { $url = 'https://' . $url; }
+		$url  = esc_url_raw( $url, array( 'http', 'https' ) );
+		$host = (string) wp_parse_url( $url, PHP_URL_HOST );
+		// Serve un indirizzo web con un nome di dominio valido (es. www.inrim.it).
+		if ( ! $url || ! preg_match( '/^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)*$/i', $host ) ) { return $predefinito; }
+		return $url;
+	}
+
+	/** Dopo aver cambiato i siti di riferimento si riverifica subito l'ora. */
+	public static function dopo_salvataggio( $old, $new ) {
+		if ( ( $old['fonte_ora'] ?? '' ) !== ( $new['fonte_ora'] ?? '' ) || ( $old['fonte_ora_riserva'] ?? '' ) !== ( $new['fonte_ora_riserva'] ?? '' ) ) {
+			$o = get_option( self::OPT_OROLOGIO, array() );
+			$o['ts'] = 0;
+			update_option( self::OPT_OROLOGIO, $o, false ); // la verifica parte all'apertura della pagina
+		}
+	}
+
 	/** Riquadro "Data e ora" nella pagina delle impostazioni. */
 	public static function box_orologio() {
 		$o = get_option( self::OPT_OROLOGIO, array() );
@@ -224,7 +254,7 @@ final class PA_Albo_Pretorio {
 		echo '</td></tr>';
 		echo '<tr><td>Ultima verifica dell\'ora esatta</td><td>';
 		if ( ! empty( $o['ts'] ) ) {
-			echo esc_html( ( new DateTimeImmutable( '@' . intval( $o['ts'] ) ) )->setTimezone( self::tz() )->format( 'd/m/Y H:i' ) ) . ( ! empty( $o['fonte'] ) ? ' con ' . esc_html( $o['fonte'] ) : '' );
+			echo esc_html( ( new DateTimeImmutable( '@' . ( intval( $o['ts'] ) + $sc ) ) )->setTimezone( self::tz() )->format( 'd/m/Y H:i' ) ) . ( ! empty( $o['fonte'] ) ? ' con <strong>' . esc_html( $o['fonte'] ) . '</strong>' . ( ! empty( $o['riserva'] ) ? ' (sito di riserva: il sito di riferimento non ha risposto)' : '' ) : '' );
 		} else {
 			echo 'non ancora riuscita';
 		}
@@ -232,6 +262,10 @@ final class PA_Albo_Pretorio {
 			echo '<br><span style="color:#8a1c12">L\'ultimo tentativo non è riuscito (il server non raggiunge le fonti dell\'ora esatta): si usa ' . ( $sc ? 'l\'ultimo scarto noto' : 'l\'orologio del server' ) . '.</span>';
 		}
 		echo ' <a class="button button-small" href="' . esc_url( add_query_arg( 'pa_verifica_ora', 1, admin_url( 'admin.php?page=pa-albo' ) ) ) . '">Verifica ora</a></td></tr>';
+		$s = self::settings();
+		echo '<tr><td>Siti di riferimento per l\'ora</td><td>Riferimento: <a href="' . esc_url( $s['fonte_ora'] ) . '" target="_blank" rel="noopener">' . esc_html( wp_parse_url( $s['fonte_ora'], PHP_URL_HOST ) ) . '</a>'
+			. ( $s['fonte_ora_riserva'] ? ' · Riserva: <a href="' . esc_url( $s['fonte_ora_riserva'] ) . '" target="_blank" rel="noopener">' . esc_html( wp_parse_url( $s['fonte_ora_riserva'], PHP_URL_HOST ) ) . '</a>' : ' · nessun sito di riserva' )
+			. '<br><small>Si cambiano nei campi qui sopra. Apri il sito di riferimento per un confronto a colpo d\'occhio.</small></td></tr>';
 		if ( $wp && 'Europe/Rome' !== $wp ) {
 			echo '<tr><td>Fuso orario di WordPress</td><td>' . esc_html( $wp ) . ' – non influisce sull\'Albo, che usa sempre l\'ora italiana. Per il resto del sito conviene impostare <em>Roma</em> in <a href="' . esc_url( admin_url( 'options-general.php' ) ) . '">Impostazioni › Generali</a>.</td></tr>';
 		}
@@ -336,6 +370,8 @@ final class PA_Albo_Pretorio {
 			'redirect'      => '',
 			'interruzioni'  => '',
 			'programmati'   => 0,
+			'fonte_ora'     => self::FONTE_ORA,
+			'fonte_ora_riserva' => self::FONTE_ORA_RISERVA,
 		) );
 	}
 
@@ -1066,6 +1102,8 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 				'redirect'      => sanitize_textarea_field( $v['redirect'] ?? '' ),
 				'interruzioni'  => sanitize_textarea_field( $v['interruzioni'] ?? '' ),
 				'programmati'   => empty( $v['programmati'] ) ? 0 : 1,
+				'fonte_ora'     => self::url_fonte( $v['fonte_ora'] ?? '', self::FONTE_ORA ),
+				'fonte_ora_riserva' => self::url_fonte( $v['fonte_ora_riserva'] ?? '', '' ),
 			);
 		} ) );
 	}
@@ -1086,6 +1124,8 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 			<tr><th><label for="ta">Tipo di atto nella relata</label></th><td><input id="ta" name="<?php echo self::OPT; ?>[tipo_atto]" value="<?php echo esc_attr( $s['tipo_atto'] ); ?>" class="regular-text"><p class="description">Es. <code>Deliberazione del Commissario Straordinario</code>, <code>Determinazione</code>, <code>Deliberazione del Consiglio di Amministrazione</code>. Nella relata diventa "… n. 12-2027".</p></td></tr>
 			<tr><th><label for="in">Dati dell'Ente nell'intestazione della relata</label></th><td><input id="in" name="<?php echo self::OPT; ?>[intestazione]" value="<?php echo esc_attr( $s['intestazione'] ); ?>" class="large-text"><p class="description">Indirizzo, C.F., PEC su una riga. Se vuoto si usano i dati del tema ItaliaWP3 (Dettagli), se presenti.</p></td></tr>
 			<tr><th>Atti programmati</th><td><label><input type="checkbox" name="<?php echo self::OPT; ?>[programmati]" value="1" <?php checked( $s['programmati'] ); ?>> Mostra al pubblico gli atti programmati, con la data di inizio e <strong>senza allegato</strong></label><p class="description">Se non è spuntato (consigliato), un atto con data di pubblicazione futura resta nascosto al pubblico e compare da solo il giorno di inizio. Chi accede al pannello lo vede comunque nella tabella, segnato come "Programmato".</p></td></tr>
+			<tr><th><label for="fo">Sito di riferimento per l'ora</label></th><td><input id="fo" type="url" class="regular-text" name="<?php echo self::OPT; ?>[fonte_ora]" value="<?php echo esc_attr( $s['fonte_ora'] ); ?>" placeholder="<?php echo esc_attr( self::FONTE_ORA ); ?>"><p class="description">Sito da cui l'Albo legge ogni ora la data e l'ora esatta per correggere l'orologio del server. Predefinito: <code><?php echo esc_html( self::FONTE_ORA ); ?></code> (INRIM, che realizza l'ora legale italiana). Se lasci vuoto si usa l'INRIM. Serve l'indirizzo di un <strong>sito web</strong> (https://…), non di un server NTP.</p></td></tr>
+			<tr><th><label for="fr">Sito di riserva per l'ora</label></th><td><input id="fr" type="url" class="regular-text" name="<?php echo self::OPT; ?>[fonte_ora_riserva]" value="<?php echo esc_attr( $s['fonte_ora_riserva'] ); ?>" placeholder="https://"><p class="description">Usato solo se il sito di riferimento non risponde. Predefinito: <code><?php echo esc_html( self::FONTE_ORA_RISERVA ); ?></code>. Va bene qualsiasi sito <strong>https</strong> affidabile e sempre raggiungibile; lascia vuoto per non usare una riserva.</p></td></tr>
 			<tr><th>Contatore visite</th><td><label><input type="checkbox" name="<?php echo self::OPT; ?>[visite]" value="1" <?php checked( $s['visite'] ); ?>> Mostra "Visite: N" in fondo ad articoli e schede di Amministrazione Trasparente</label></td></tr>
 			<tr><th><label for="rd">Vecchi indirizzi dell'Albo</label></th><td><textarea id="rd" rows="3" cols="60" name="<?php echo self::OPT; ?>[redirect]"><?php echo esc_textarea( $s['redirect'] ); ?></textarea><p class="description">Una riga per indirizzo, nella forma <code>/vecchio-indirizzo/ = /nuovo-indirizzo/</code>: chi apre il vecchio indirizzo viene portato su quello nuovo.</p></td></tr>
 		</table><?php submit_button(); ?></form>
