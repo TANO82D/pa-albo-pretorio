@@ -1,7 +1,7 @@
 # PA – Albo Pretorio on line · plugin per WordPress
 
 ![WordPress](https://img.shields.io/badge/WordPress-plugin-21759B?logo=wordpress&logoColor=white)
-![Versione](https://img.shields.io/badge/versione-2.5.0-0066cc)
+![Versione](https://img.shields.io/badge/versione-2.6.0-0066cc)
 ![Richiede](https://img.shields.io/badge/richiede-TablePress%20(gratuito)-2a7a3b)
 ![PA](https://img.shields.io/badge/per-Pubbliche%20Amministrazioni-003a75)
 
@@ -14,6 +14,8 @@ Gli atti si inseriscono in una normale tabella di **TablePress**. Il plugin:
 - mostra a tutti lo **stato di ogni atto** e toglie gli allegati quando la pubblicazione è finita
 - genera la **relata** e l'**avviso di pubblicazione** da stampare e firmare, con l'**impronta SHA-256** del documento pubblicato
 - può mostrare l'**albo corrente** (solo atti in pubblicazione) e l'**albo storico** su pagine diverse
+- permette di **caricare gli atti dal pannello** e di **programmarne la pubblicazione**: un atto con data futura resta nascosto e compare da solo quel giorno, anche se sei in ferie
+- usa sempre la **data e l'ora italiana** e corregge da solo l'orologio del server, se è sbagliato
 
 > 🆓 Serve anche **TablePress**, un plugin **gratuito** che si installa direttamente dal pannello di WordPress. La versione gratis è sufficiente.
 
@@ -25,17 +27,19 @@ Gli atti si inseriscono in una normale tabella di **TablePress**. Il plugin:
 
 1. [Come funziona il calcolo dei giorni](#1-come-funziona-il-calcolo-dei-giorni)
 2. [Come si usa (passo per passo)](#2-come-si-usa-passo-per-passo)
-3. [Cosa vedono i cittadini](#3-cosa-vedono-i-cittadini)
-4. [Albo corrente e albo storico](#4-albo-corrente-e-albo-storico)
-5. [Relata e avviso di pubblicazione](#5-relata-e-avviso-di-pubblicazione)
-6. [Impronta SHA-256 dei documenti](#6-impronta-sha-256-dei-documenti)
-7. [Interruzione del servizio: proroga automatica](#7-interruzione-del-servizio-proroga-automatica)
-8. [Annullamento di un atto](#8-annullamento-di-un-atto)
-9. [Personalizzazione per ogni ente](#9-personalizzazione-per-ogni-ente)
-10. [Requisiti e installazione](#10-requisiti-e-installazione)
-11. [Altre funzioni](#11-altre-funzioni)
-12. [Domande frequenti](#12-domande-frequenti)
-13. [Schermate e novità](#13-schermate-e-novità)
+3. [Caricare un atto e programmare la pubblicazione](#3-caricare-un-atto-e-programmare-la-pubblicazione)
+4. [Cosa vedono i cittadini](#4-cosa-vedono-i-cittadini)
+5. [Albo corrente e albo storico](#5-albo-corrente-e-albo-storico)
+6. [Relata e avviso di pubblicazione](#6-relata-e-avviso-di-pubblicazione)
+7. [Impronta SHA-256 dei documenti](#7-impronta-sha-256-dei-documenti)
+8. [Interruzione del servizio: proroga automatica](#8-interruzione-del-servizio-proroga-automatica)
+9. [Annullamento di un atto](#9-annullamento-di-un-atto)
+10. [Data e ora italiana](#10-data-e-ora-italiana)
+11. [Personalizzazione per ogni ente](#11-personalizzazione-per-ogni-ente)
+12. [Requisiti e installazione](#12-requisiti-e-installazione)
+13. [Altre funzioni](#13-altre-funzioni)
+14. [Domande frequenti](#14-domande-frequenti)
+15. [Schermate e novità](#15-schermate-e-novità)
 
 ---
 
@@ -66,7 +70,7 @@ Il plugin conta **giorni consecutivi, compreso il giorno di pubblicazione**:
    → usa i giorni di quella regola. Se corrispondono più regole vale la prima dell'elenco. Maiuscole, minuscole, trattini e spazi non contano.
 3. **Altrimenti** → usa i **giorni ordinari**, preimpostati a **15**.
 
-Le regole e i giorni ordinari si cambiano in **Albo Pretorio › Impostazioni** (vedi il [punto 9](#9-personalizzazione-per-ogni-ente)). La regola `conto consuntivo = 30` è già presente all'installazione.
+Le regole e i giorni ordinari si cambiano in **Albo Pretorio › Impostazioni** (vedi il [punto 11](#11-personalizzazione-per-ogni-ente)). La regola `conto consuntivo = 30` è già presente all'installazione.
 
 ### E se la data di ritiro è già scritta?
 
@@ -91,7 +95,7 @@ Le regole e i giorni ordinari si cambiano in **Albo Pretorio › Impostazioni** 
    - **PUBBLICAZIONE**: primo giorno di pubblicazione (anche *Affissione*, *Inizio*)
    - **RITIRO**: ultimo giorno di pubblicazione (anche *Scadenza*, *Defissione*, *Fine pubblicazione*). **Da lasciare vuota.**
    - **OGGETTO**: oggetto dell'atto (anche *Titolo*, *Descrizione*)
-   - **ANNULLAMENTO**: *facoltativa*, serve solo se vuoi poter annullare gli atti (vedi il [punto 8](#8-annullamento-di-un-atto)). Nel sito pubblico questa colonna non si vede.
+   - **ANNULLAMENTO**: *facoltativa*, serve solo se vuoi poter annullare gli atti (vedi il [punto 9](#9-annullamento-di-un-atto)). Nel sito pubblico questa colonna non si vede.
    - **ATTO**: link al PDF. **Deve essere sempre l'ultima colonna.**
 3. Annota l'**ID** della tabella (es. `7`) e inseriscilo in **Albo Pretorio › Impostazioni › Tabelle TablePress dell'Albo**.
 4. Crea la pagina dell'Albo nel sito e inserisci lo shortcode:
@@ -101,6 +105,8 @@ Le regole e i giorni ordinari si cambiano in **Albo Pretorio › Impostazioni** 
    ```
 
 ### Ogni volta che pubblichi un atto
+
+> 💡 Il modo più semplice è la pagina **Albo Pretorio › Nuovo atto** (vedi il [punto 3](#3-caricare-un-atto-e-programmare-la-pubblicazione)): carichi il PDF, compili i campi e il plugin aggiunge la riga alla tabella. In alternativa puoi lavorare direttamente in TablePress:
 
 1. Carica il PDF in **Media** e copia il link.
 2. Apri la tabella in **TablePress** e aggiungi una riga.
@@ -120,7 +126,38 @@ Le regole e i giorni ordinari si cambiano in **Albo Pretorio › Impostazioni** 
 
 ---
 
-## 3. Cosa vedono i cittadini
+## 3. Caricare un atto e programmare la pubblicazione
+
+Dal menu **Albo Pretorio › Nuovo atto** puoi inserire un atto **senza aprire TablePress**:
+
+1. scegli la **tabella dell'Albo**;
+2. scrivi **numero**, **data dell'atto** e **oggetto**;
+3. scegli la **data di pubblicazione**: **oggi** per pubblicare subito, oppure una **data futura** per **programmarla**;
+4. lascia vuoto **Giorni di pubblicazione** per il calcolo automatico (15, 30 o secondo le regole), oppure scrivi un numero;
+5. scegli il **documento** (PDF oppure PDF firmato digitalmente **.p7m**) e premi **Carica e inserisci nell'Albo**.
+
+Il plugin salva il file in **Media**, aggiunge la riga **in cima alla tabella**, calcola la data di ritiro e registra l'impronta SHA-256. Se il numero è già presente nella tabella, l'inserimento viene bloccato. Dopo ogni inserimento il modulo tiene tabella e data di pubblicazione, così puoi caricare subito l'atto successivo.
+
+![Pagina Nuovo atto con l'elenco degli atti programmati](img/screenshot/12-nuovo-atto.png)
+
+### Esempio: vado in ferie
+
+> Sei in ferie dal **01/02** per 7 giorni, ma alcuni atti devono essere pubblicati dal **05/02**.
+
+Prima di partire inserisci gli atti con **Data di pubblicazione 05/02/2027**. Fino al 04/02 restano **nascosti al pubblico**. Il **05/02 da mezzanotte (ora italiana)** compaiono da soli all'Albo, con l'allegato scaricabile e la data di ritiro già calcolata. Non serve che nessuno accenda il computer o intervenga.
+
+- Sotto il modulo, l'elenco **Atti programmati** mostra tutto ciò che è in attesa, con il pulsante per stampare l'**avviso**.
+- Chi accede al pannello vede gli atti programmati anche nella pagina dell'Albo, segnati come **"Programmato – visibile solo a chi accede al pannello"**, per controllarli prima della pubblicazione.
+- Prima della data di inizio, il link di download dell'atto restituisce *"documento non disponibile"*.
+- Se preferisci che il pubblico veda in anticipo gli atti programmati (con la data di inizio ma **senza allegato**), spunta **Atti programmati** in *Impostazioni*.
+
+![Anteprima degli atti programmati per chi accede al pannello](img/screenshot/13-anteprima-redattori.png)
+
+> ⚠️ Se il sito usa un **plugin di cache** (WP Super Cache, W3 Total Cache, LiteSpeed…), escludi dalla cache la pagina dell'Albo, oppure imposta una scadenza della cache di poche ore. Altrimenti i visitatori potrebbero vedere la pagina del giorno prima.
+
+---
+
+## 4. Cosa vedono i cittadini
 
 ![Tabella dell'Albo Pretorio nel sito pubblico](img/screenshot/07-sito-pubblico.png)
 
@@ -129,7 +166,7 @@ Nel sito pubblico il plugin aggiunge alla tabella la colonna **STATO**:
 | Stato | Significato | Allegato |
 |---|---|---|
 | 🟢 **In pubblicazione** · *fino al…* | L'atto è nel periodo di pubblicazione | Scaricabile |
-| 🟠 **Dal…** | Pubblicazione programmata per una data futura | Visibile |
+| *(nascosto)* | Pubblicazione **programmata** per una data futura: l'atto non si vede finché non arriva il giorno di inizio | — |
 | ⚪ **Pubblicazione conclusa** | Il periodo è terminato | **Non più scaricabile**: resta solo l'oggetto |
 | 🟣 **Atto annullato** · *il…* | L'atto è stato annullato; sotto compare la motivazione | Non scaricabile |
 | 🔴 **Date da verificare** | Date incoerenti, da correggere | Non scaricabile |
@@ -140,7 +177,7 @@ Lo stato si aggiorna da solo ogni giorno, senza nessun intervento. Il pulsante *
 
 ---
 
-## 4. Albo corrente e albo storico
+## 5. Albo corrente e albo storico
 
 La stessa tabella può essere mostrata in pagine diverse aggiungendo allo shortcode il parametro `mostra`:
 
@@ -158,7 +195,7 @@ Ad esempio puoi mettere l'albo corrente nella pagina principale dell'Albo e lo s
 
 ---
 
-## 5. Relata e avviso di pubblicazione
+## 6. Relata e avviso di pubblicazione
 
 Dal menu **Albo Pretorio › Relate di pubblicazione** (nell'area riservata di WordPress) trovi l'elenco di tutti gli atti. Per ognuno vedi periodo di pubblicazione, stato, numero di download e i pulsanti dei documenti:
 
@@ -184,7 +221,7 @@ Entrambi i documenti:
 
 ---
 
-## 6. Impronta SHA-256 dei documenti
+## 7. Impronta SHA-256 dei documenti
 
 L'**impronta SHA-256** è un codice di 64 caratteri calcolato sul contenuto del file. Se il file cambia anche di un solo carattere, cambia anche l'impronta. Serve a dimostrare **quale documento è stato pubblicato**.
 
@@ -197,7 +234,7 @@ L'**impronta SHA-256** è un codice di 64 caratteri calcolato sul contenuto del 
 
 ---
 
-## 7. Interruzione del servizio: proroga automatica
+## 8. Interruzione del servizio: proroga automatica
 
 Se l'Albo on line non è stato consultabile per qualche giorno (guasto, manutenzione…), gli atti che erano in pubblicazione in quei giorni vanno **prorogati** di altrettanti giorni.
 
@@ -217,7 +254,7 @@ Puoi scrivere un singolo giorno o un periodo `dal - al`, con una nota facoltativ
 
 ---
 
-## 8. Annullamento di un atto
+## 9. Annullamento di un atto
 
 Per poter annullare gli atti aggiungi alla tabella una colonna con titolo **`ANNULLAMENTO`**, **prima** della colonna dell'allegato. Nel sito pubblico questa colonna non si vede.
 
@@ -234,7 +271,20 @@ Da quel momento:
 
 ---
 
-## 9. Personalizzazione per ogni ente
+## 10. Data e ora italiana
+
+Tutte le date dell'Albo (quando inizia e finisce una pubblicazione, quando compare un atto programmato, la data delle relate) dipendono da **che giorno è oggi**. Il plugin evita gli errori dovuti ai server:
+
+- **Fuso orario sempre italiano.** Il plugin usa sempre **Europe/Rome**, con il passaggio automatico all'**ora legale**, anche se WordPress o il server sono impostati su un altro fuso. Molti siti sono rimasti sul fuso UTC predefinito: in quel caso, senza questa correzione, il "nuovo giorno" arriverebbe all'01:00 o alle 02:00 invece che a mezzanotte.
+- **Controllo dell'orologio del server.** Ogni ora il plugin confronta l'orologio del server con l'ora esatta, letta da fonti affidabili: per prima l'**INRIM** (l'Istituto Nazionale di Ricerca Metrologica, che diffonde l'ora ufficiale italiana) e, come riserva, altri server pubblici. Se l'orologio del server è sfasato, il plugin **corregge da solo** l'ora che usa.
+- **Riquadro "Data e ora"** in *Albo Pretorio › Impostazioni*: mostra l'ora usata dall'Albo, l'orologio del server, l'eventuale sfasamento, l'ultima verifica e il pulsante **Verifica ora**. Se il fuso di WordPress non è Roma, lo segnala. Non influisce sull'Albo, ma conviene correggerlo per il resto del sito.
+- Se il server non riesce a raggiungere le fonti dell'ora esatta (ad esempio per un firewall), il plugin continua a funzionare con l'ultimo sfasamento noto o con l'orologio del server, e lo segnala nel riquadro.
+
+Abbiamo provato il plugin con WordPress impostato su UTC e l'ora simulata alle **00:30 italiane del 05/02/2027**: gli atti programmati per il 05/02 sono comparsi subito, mentre WordPress da solo avrebbe considerato ancora il 04/02.
+
+---
+
+## 11. Personalizzazione per ogni ente
 
 ![Pagina delle impostazioni del plugin](img/screenshot/05-impostazioni.png)
 
@@ -251,6 +301,7 @@ Ogni ente adatta il plugin **al proprio sito e ai propri amministratori** dal me
 | **Luogo** | Città accanto alla data | `Roma` |
 | **Tipo di atto nella relata** | Come viene chiamato l'atto | `Deliberazione della Giunta Comunale`, `Determinazione` |
 | **Dati dell'Ente** | Indirizzo, C.F. e PEC nell'intestazione | `P.zza Municipio 1 – Roma · C.F. … · PEC …` |
+| **Atti programmati** | Se spuntato, il pubblico vede gli atti programmati (senza allegato) | non spuntato *(consigliato)* |
 | **Contatore visite** | Mostra "Visite: N" sotto gli articoli | attivo / disattivo |
 | **Vecchi indirizzi dell'Albo** | Reindirizza i link del vecchio Albo | `/albo-vecchio/ = /albo-pretorio/` |
 
@@ -261,12 +312,12 @@ Ogni ente adatta il plugin **al proprio sito e ai propri amministratori** dal me
 | Ruolo WordPress | Può |
 |---|---|
 | **Amministratore** | Modificare le impostazioni, gestire le tabelle, stampare relate e avvisi |
-| **Editore / Autore** (chi può modificare gli articoli) | Inserire e annullare gli atti nelle tabelle, stampare relate e avvisi |
+| **Editore / Autore** (chi può modificare gli articoli e caricare file) | Caricare, programmare e annullare gli atti, stampare relate e avvisi |
 | **Visitatore** | Consultare l'Albo e scaricare gli atti in pubblicazione |
 
 ---
 
-## 10. Requisiti e installazione
+## 12. Requisiti e installazione
 
 **Requisiti**
 - **WordPress 6.5** o superiore
@@ -289,7 +340,7 @@ Dopo l'installazione il plugin compare nell'elenco dei plugin, insieme a TablePr
 
 ---
 
-## 11. Altre funzioni
+## 13. Altre funzioni
 
 - **Contatore dei download** di ogni atto e **contatore delle visite** delle pagine. Non usa cookie, IP o dati personali, quindi è conforme al GDPR. Non conta i bot e gli utenti collegati, e funziona anche con la cache attiva.
 - **Elenco delle anomalie** in Impostazioni: atti senza data di pubblicazione o con date incoerenti, con la data minima corretta suggerita.
@@ -298,7 +349,7 @@ Dopo l'installazione il plugin compare nell'elenco dei plugin, insieme a TablePr
 
 ---
 
-## 12. Domande frequenti
+## 14. Domande frequenti
 
 **Ho salvato ma la data di ritiro non compare.**
 Controlla tre cose:
@@ -317,6 +368,12 @@ Sì: *Albo Pretorio › Impostazioni › Giorni di pubblicazione ordinari*. Il n
 **Perché non riesco a stampare la relata di un atto?**
 La relata è disponibile dal primo giorno di pubblicazione, e non per gli atti con *Date da verificare*. Prima dell'inizio puoi stampare l'**avviso**. Correggi le date nella tabella e riprova.
 
+**Vado in ferie: posso preparare gli atti prima?**
+Sì: inseriscili da *Albo Pretorio › Nuovo atto* con la data di pubblicazione futura. Compariranno da soli quel giorno (vedi il [punto 3](#3-caricare-un-atto-e-programmare-la-pubblicazione)).
+
+**L'orologio del server è sbagliato: le date saranno giuste?**
+Sì. Il plugin usa sempre l'ora italiana e corregge lo sfasamento del server (vedi il [punto 10](#10-data-e-ora-italiana)). Puoi controllarlo nel riquadro *Data e ora* in Impostazioni.
+
 **Ho annullato un atto per errore.**
 Svuota la cella ANNULLAMENTO e salva: l'atto torna nel suo stato normale.
 
@@ -325,7 +382,7 @@ L'impronta si calcola solo per i file caricati nel sito. Per i link a siti ester
 
 ---
 
-## 13. Schermate e novità
+## 15. Schermate e novità
 
 Le schermate vengono da un sito WordPress di prova (*Comune di Esempio*) con il plugin installato e **dati di esempio**. Il pannello è in inglese perché il sito di prova non ha la lingua italiana. Sul vostro sito in italiano le voci di WordPress e TablePress saranno tradotte, mentre le pagine del plugin sono già in italiano.
 
@@ -342,6 +399,15 @@ Le schermate vengono da un sito WordPress di prova (*Comune di Esempio*) con il 
 | [Avviso di pubblicazione](img/screenshot/09-avviso.png) | pulsante *Avviso* |
 | [Albo corrente](img/screenshot/10-albo-corrente.png) | shortcode con `mostra="corso"` |
 | [Albo storico](img/screenshot/11-albo-storico.png) | shortcode con `mostra="storico"` |
+| [Nuovo atto e atti programmati](img/screenshot/12-nuovo-atto.png) | *Albo Pretorio › Nuovo atto* |
+| [Atti programmati visti da chi accede al pannello](img/screenshot/13-anteprima-redattori.png) | pagina dell'Albo, da collegati |
+
+### Novità della versione 2.6.0
+
+- Pagina **Nuovo atto**: si carica il PDF (o il .p7m firmato) e si compilano i dati senza aprire TablePress
+- **Pubblicazione programmata**: gli atti con data futura restano nascosti al pubblico e compaiono da soli il giorno di inizio. Prima, invece, erano già visibili con il "Dal…" e l'allegato
+- Elenco **Atti programmati** e anteprima per chi accede al pannello
+- **Data e ora sempre italiane** (Europe/Rome, ora legale compresa) e **correzione automatica dell'orologio del server** con verifica oraria sull'ora esatta (INRIM)
 
 ### Novità della versione 2.5.0
 

@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: PA – Albo Pretorio on line
- * Description: Albo Pretorio per enti pubblici su tabelle TablePress: stato della pubblicazione, data di ritiro calcolata (giorni ordinari e regole per tipologia), proroga automatica per interruzione del servizio, annullamento degli atti, atti non più scaricabili a fine pubblicazione, relata e avviso di pubblicazione stampabili (solo area riservata) con impronta SHA-256 degli allegati, albo corrente e storico, contatori di visite e download, impaginazione e stampa delle tabelle. Shortcode: [albo_pretorio tabella="ID" titolo="Albo Pretorio 2027" mostra="tutti|corso|storico"].
- * Version: 2.5.0
+ * Description: Albo Pretorio per enti pubblici su tabelle TablePress: stato della pubblicazione, data di ritiro calcolata (giorni ordinari e regole per tipologia), proroga automatica per interruzione del servizio, annullamento degli atti, atti non più scaricabili a fine pubblicazione, relata e avviso di pubblicazione stampabili (solo area riservata) con impronta SHA-256 degli allegati, caricamento degli atti con pubblicazione programmata, albo corrente e storico, contatori di visite e download, impaginazione e stampa delle tabelle. Shortcode: [albo_pretorio tabella="ID" titolo="Albo Pretorio 2027" mostra="tutti|corso|storico"].
+ * Version: 2.6.0
  * Author: Gaetano D'Andrea
  * Requires Plugins: tablepress
  * Text Domain: pa-albo
@@ -43,7 +43,7 @@ final class PA_Albo_Pretorio {
 		foreach ( $righe as $r ) {
 			update_post_meta( $r->post_id, 'pa_visite', intval( get_post_meta( $r->post_id, 'pa_visite', true ) ) + intval( $r->meta_value ) );
 		}
-		update_option( 'pa_albo_importato_ipab', current_time( 'mysql' ), false );
+		update_option( 'pa_albo_importato_ipab', self::adesso()->format( 'Y-m-d H:i:s' ), false );
 	}
 
 	public static $stili = array();
@@ -95,6 +95,9 @@ final class PA_Albo_Pretorio {
 		add_action( 'template_redirect', array( __CLASS__, 'vecchi_indirizzi' ), 0 );
 		add_action( 'wp_footer', array( __CLASS__, 'stili_tabelle' ), 5 );
 		add_action( 'admin_init', array( __CLASS__, 'importa_da_ipab' ) );
+		add_action( 'admin_post_pa_albo_nuovo', array( __CLASS__, 'salva_nuovo' ) );
+		add_action( 'pa_albo_verifica_orologio', array( __CLASS__, 'verifica_orologio' ) );
+		add_action( 'admin_init', array( __CLASS__, 'pianifica_orologio' ) );
 	}
 
 	/** Reindirizza (301) i vecchi indirizzi dell'Albo indicati nelle impostazioni, una riga "vecchio = nuovo". */
@@ -130,6 +133,115 @@ final class PA_Albo_Pretorio {
 		$out .= do_shortcode( '[table id=' . $tid . ' /]' ) . '</div>';
 		self::$mostra = 'tutti';
 		return $out;
+	}
+
+	/* ---------- Data e ora italiana ---------- */
+
+	const OPT_OROLOGIO = 'pa_albo_orologio';
+
+	/**
+	 * Fuso orario dell'Albo: sempre Europe/Rome (ora legale compresa),
+	 * qualunque sia il fuso impostato in WordPress o sul server.
+	 */
+	public static function tz() {
+		static $tz = null;
+		if ( null === $tz ) { $tz = new DateTimeZone( 'Europe/Rome' ); }
+		return $tz;
+	}
+
+	/** Scarto in secondi tra l'orologio del server e l'ora esatta (0 se non verificato). */
+	public static function scarto() {
+		$o = get_option( self::OPT_OROLOGIO, array() );
+		return intval( $o['scarto'] ?? 0 );
+	}
+
+	/** Data e ora italiana corrette, anche se l'orologio del server è sfasato. */
+	public static function adesso() {
+		return ( new DateTimeImmutable( '@' . ( time() + self::scarto() ) ) )->setTimezone( self::tz() );
+	}
+
+	/** Data di oggi in Italia, a mezzanotte. */
+	public static function oggi() {
+		return self::adesso()->setTime( 0, 0, 0 );
+	}
+
+	/**
+	 * Fonti dell'ora esatta: si legge l'intestazione HTTP "Date" di server affidabili
+	 * (INRIM, l'Istituto che diffonde l'ora legale italiana, e altri come riserva).
+	 */
+	public static function fonti_orario() {
+		return apply_filters( 'pa_albo_fonti_orario', array( 'https://www.inrim.it/', 'https://www.google.com/', 'https://www.cloudflare.com/' ) );
+	}
+
+	/**
+	 * Confronta l'orologio del server con l'ora esatta e salva lo scarto.
+	 * Gira ogni ora con WP-Cron e quando si apre la pagina delle impostazioni.
+	 */
+	public static function verifica_orologio() {
+		$esito = array( 'verificato' => self::adesso()->format( 'Y-m-d H:i:s' ), 'fonte' => '', 'scarto' => self::scarto(), 'ok' => false );
+		foreach ( self::fonti_orario() as $url ) {
+			$t0  = microtime( true );
+			$res = wp_remote_head( $url, array( 'timeout' => 5, 'redirection' => 0, 'sslverify' => true ) );
+			$t1  = microtime( true );
+			if ( is_wp_error( $res ) ) { continue; }
+			$date = wp_remote_retrieve_header( $res, 'date' );
+			$ts   = $date ? strtotime( $date ) : false;
+			if ( ! $ts || $ts < 1700000000 ) { continue; }
+			// L'ora della fonte corrisponde a metà della richiesta.
+			$scarto = (int) round( $ts + 0.5 - ( $t0 + $t1 ) / 2 );
+			$esito  = array( 'scarto' => abs( $scarto ) <= 2 ? 0 : $scarto, 'fonte' => wp_parse_url( $url, PHP_URL_HOST ), 'ok' => true );
+			update_option( self::OPT_OROLOGIO, $esito, false );
+			$esito['verificato'] = self::adesso()->format( 'Y-m-d H:i:s' );
+			$esito['ts'] = time();
+			update_option( self::OPT_OROLOGIO, $esito, false );
+			return $esito;
+		}
+		// Nessuna fonte raggiungibile: si tiene l'ultimo scarto noto.
+		$vecchio = get_option( self::OPT_OROLOGIO, array() );
+		$vecchio['ultimo_tentativo'] = time();
+		$vecchio['errore'] = 1;
+		update_option( self::OPT_OROLOGIO, $vecchio, false );
+		return $vecchio;
+	}
+
+	public static function pianifica_orologio() {
+		if ( ! wp_next_scheduled( 'pa_albo_verifica_orologio' ) ) { wp_schedule_event( time() + 60, 'hourly', 'pa_albo_verifica_orologio' ); }
+	}
+
+	/** Riquadro "Data e ora" nella pagina delle impostazioni. */
+	public static function box_orologio() {
+		$o = get_option( self::OPT_OROLOGIO, array() );
+		if ( empty( $o['ts'] ) || time() - intval( $o['ts'] ) > HOUR_IN_SECONDS || isset( $_GET['pa_verifica_ora'] ) ) { $o = self::verifica_orologio(); }
+		$sc  = intval( $o['scarto'] ?? 0 );
+		$srv = ( new DateTimeImmutable( '@' . time() ) )->setTimezone( self::tz() );
+		$wp  = function_exists( 'wp_timezone_string' ) ? wp_timezone_string() : '';
+		echo '<h2>Data e ora</h2><table class="widefat striped" style="max-width:820px"><tbody>';
+		echo '<tr><td style="width:300px">Data e ora usate dall\'Albo</td><td><strong>' . esc_html( self::adesso()->format( 'd/m/Y H:i:s' ) ) . '</strong> – ora italiana (Europe/Rome), con ora legale automatica</td></tr>';
+		echo '<tr><td>Orologio del server</td><td>' . esc_html( $srv->format( 'd/m/Y H:i:s' ) );
+		if ( ! empty( $o['ok'] ) || ! empty( $o['fonte'] ) ) {
+			echo $sc ? ' – <strong style="color:#8a1c12">sfasato di ' . esc_html( self::durata_leggibile( $sc ) ) . '</strong>: l\'Albo corregge da solo l\'ora' : ' – <span style="color:#0b5d2a">corretto</span>';
+		}
+		echo '</td></tr>';
+		echo '<tr><td>Ultima verifica dell\'ora esatta</td><td>';
+		if ( ! empty( $o['ts'] ) ) {
+			echo esc_html( ( new DateTimeImmutable( '@' . intval( $o['ts'] ) ) )->setTimezone( self::tz() )->format( 'd/m/Y H:i' ) ) . ( ! empty( $o['fonte'] ) ? ' con ' . esc_html( $o['fonte'] ) : '' );
+		} else {
+			echo 'non ancora riuscita';
+		}
+		if ( ! empty( $o['errore'] ) && ( empty( $o['ts'] ) || intval( $o['ultimo_tentativo'] ?? 0 ) > intval( $o['ts'] ) ) ) {
+			echo '<br><span style="color:#8a1c12">L\'ultimo tentativo non è riuscito (il server non raggiunge le fonti dell\'ora esatta): si usa ' . ( $sc ? 'l\'ultimo scarto noto' : 'l\'orologio del server' ) . '.</span>';
+		}
+		echo ' <a class="button button-small" href="' . esc_url( add_query_arg( 'pa_verifica_ora', 1, admin_url( 'admin.php?page=pa-albo' ) ) ) . '">Verifica ora</a></td></tr>';
+		if ( $wp && 'Europe/Rome' !== $wp ) {
+			echo '<tr><td>Fuso orario di WordPress</td><td>' . esc_html( $wp ) . ' – non influisce sull\'Albo, che usa sempre l\'ora italiana. Per il resto del sito conviene impostare <em>Roma</em> in <a href="' . esc_url( admin_url( 'options-general.php' ) ) . '">Impostazioni › Generali</a>.</td></tr>';
+		}
+		echo '</tbody></table>';
+	}
+
+	public static function durata_leggibile( $sec ) {
+		$a = abs( $sec );
+		$t = $a >= 86400 ? round( $a / 86400, 1 ) . ' giorni' : ( $a >= 3600 ? round( $a / 3600, 1 ) . ' ore' : ( $a >= 60 ? round( $a / 60 ) . ' minuti' : $a . ' secondi' ) );
+		return $t . ( $sec > 0 ? ' indietro' : ' avanti' );
 	}
 
 	/* ---------- Contatori (nessun dato personale: solo conteggi, niente cookie né IP) ---------- */
@@ -223,6 +335,7 @@ final class PA_Albo_Pretorio {
 			'visite'        => 1,
 			'redirect'      => '',
 			'interruzioni'  => '',
+			'programmati'   => 0,
 		) );
 	}
 
@@ -240,7 +353,7 @@ final class PA_Albo_Pretorio {
 		$s = trim( wp_strip_all_tags( (string) $s ) );
 		if ( preg_match( '#^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$#', $s, $m ) ) {
 			$y = strlen( $m[3] ) === 2 ? 2000 + intval( $m[3] ) : intval( $m[3] );
-			$d = DateTimeImmutable::createFromFormat( '!Y-n-j', $y . '-' . intval( $m[2] ) . '-' . intval( $m[1] ), wp_timezone() );
+			$d = DateTimeImmutable::createFromFormat( '!Y-n-j', $y . '-' . intval( $m[2] ) . '-' . intval( $m[1] ), self::tz() );
 			return $d ?: null;
 		}
 		return null;
@@ -351,7 +464,7 @@ final class PA_Albo_Pretorio {
 		$end      = $proroga ? $base_end->modify( '+' . $proroga . ' days' ) : $base_end;
 		$totali   = $end >= $start ? intval( $start->diff( $end )->days ) + 1 : 0;
 		$ann      = self::annullamento( $row );
-		$today    = new DateTimeImmutable( 'today', wp_timezone() );
+		$today    = self::oggi();
 		$short    = $stored && $base_end >= $start && $effettivi < $giorni;
 		if ( $base_end < $start || ( $short && $today > $end ) ) { $stato = 'verifica'; }
 		elseif ( $ann ) { $stato = 'annullato'; }
@@ -409,7 +522,7 @@ final class PA_Albo_Pretorio {
 		$ora  = $file ? hash_file( 'sha256', $file ) : '';
 		$reg  = $all[ $k ] ?? null;
 		if ( $registra && $ora && ( ! $reg || $reg['url'] !== $url ) ) {
-			$reg = array( 'url' => $url, 'sha256' => $ora, 'bytes' => filesize( $file ), 'data' => current_time( 'mysql' ) );
+			$reg = array( 'url' => $url, 'sha256' => $ora, 'bytes' => filesize( $file ), 'data' => self::adesso()->format( 'Y-m-d H:i:s' ) );
 			$all[ $k ] = $reg;
 			update_option( self::OPT_HASH, $all, false );
 		}
@@ -440,7 +553,7 @@ final class PA_Albo_Pretorio {
 		if ( is_wp_error( $t ) ) { return; }
 		self::usa( $t['data'][0] ?? array() );
 		$changed = false;
-		$oggi = new DateTimeImmutable( 'today', wp_timezone() );
+		$oggi = self::oggi();
 		foreach ( $t['data'] as $i => $row ) {
 			if ( 0 === $i ) { continue; }
 			// Annullamento senza data: si aggiunge la data di oggi.
@@ -496,6 +609,12 @@ final class PA_Albo_Pretorio {
 		foreach ( $table['data'] as $i => $row ) {
 			if ( 0 === $i ) { $table['data'][ $i ][] = 'STATO'; $tieni[] = $i; continue; }
 			$p = self::periodo( $row );
+			// Pubblicazione programmata: prima della data di inizio l'atto non è pubblico.
+			$anteprima = false;
+			if ( $p && 'futuro' === $p['stato'] ) {
+				if ( current_user_can( 'edit_posts' ) ) { $anteprima = true; }
+				elseif ( empty( self::settings()['programmati'] ) ) { continue; }
+			}
 			// Albo corrente / storico.
 			if ( 'corso' === self::$mostra && ( ! $p || ! in_array( $p['stato'], array( 'corso', 'futuro' ), true ) ) ) { continue; }
 			if ( 'storico' === self::$mostra && ( ! $p || ! in_array( $p['stato'], array( 'concluso', 'annullato' ), true ) ) ) { continue; }
@@ -518,7 +637,9 @@ final class PA_Albo_Pretorio {
 					$stato = '<span class="pa-stato pa-stato-verifica">Date da verificare</span>';
 					break;
 				case 'futuro':
-					$stato = '<span class="pa-stato pa-stato-futuro">Dal ' . esc_html( self::fmt( $p['start'] ) ) . '</span>';
+					$stato = $anteprima
+						? '<span class="pa-stato pa-stato-futuro">Programmato<br><small>dal ' . esc_html( self::fmt( $p['start'] ) ) . '</small></span><small class="pa-motivo pa-solo-te">visibile solo a chi accede al pannello</small>'
+						: '<span class="pa-stato pa-stato-futuro">Dal ' . esc_html( self::fmt( $p['start'] ) ) . '</span>';
 					break;
 				default:
 					$stato = '<span class="pa-stato pa-stato-concluso">Pubblicazione conclusa</span>';
@@ -531,6 +652,10 @@ final class PA_Albo_Pretorio {
 			// Concluso il periodo, l'atto non è più scaricabile: resta solo l'oggetto in tabella.
 			if ( 'corso' !== $p['stato'] && 'futuro' !== $p['stato'] ) {
 				$table['data'][ $i ][ $col_all ] = '<span class="pa-non-disp" title="Periodo di pubblicazione concluso">—</span>';
+			}
+			// Atto programmato mostrato al pubblico: niente allegato prima della data di inizio.
+			if ( 'futuro' === $p['stato'] && ! $anteprima ) {
+				$table['data'][ $i ][ $col_all ] = '<span class="pa-non-disp" title="Disponibile dal ' . esc_attr( self::fmt( $p['start'] ) ) . '">—</span>';
 			}
 			$table['data'][ $i ][] = $stato;
 		}
@@ -557,6 +682,7 @@ final class PA_Albo_Pretorio {
 			. '.pa-stato-annullato{background:#f4ecf7;color:#5b2468;border:1px solid #5b2468}'
 			. '.pa-motivo{display:block;max-width:220px;white-space:normal;font-size:12px;color:#5b2468;margin-top:3px}'
 			. '.pa-proroga{color:#7a4a00;white-space:nowrap}'
+			. '.pa-solo-te{color:#7a4a00;font-style:italic}'
 			. '.pa-non-disp{color:#5c6f82}'
 			. '.pa-visite{margin-top:24px;font-size:14px;color:#455a64}'
 			// Impaginazione dell'Albo: tabella a tutta larghezza (selettori del tema ItaliaWP3, innocui con altri temi).
@@ -634,7 +760,7 @@ final class PA_Albo_Pretorio {
 		$data_del = trim( wp_strip_all_tags( $row[ self::$c['delib'] ] ) );
 		$oggetto  = trim( wp_strip_all_tags( $row[ self::$c['ogg'] ] ) );
 		$imp      = self::impronta( $tid, $num, $row, true );
-		$oggi     = new DateTimeImmutable( 'today', wp_timezone() );
+		$oggi     = self::oggi();
 		$sito     = preg_replace( '#^https?://#', '', home_url() );
 		$dal      = '<strong>' . esc_html( self::fmt( $p['start'] ) ) . '</strong>';
 		$al       = '<strong>' . esc_html( self::fmt( $fine ) ) . '</strong>' . ( $ritirato ? ' (giorno dell\'annullamento)' : '' );
@@ -752,7 +878,7 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 				$num = trim( wp_strip_all_tags( $row[ self::$c['num'] ] ) );
 				$p   = self::periodo( $row );
 				$per = $p ? 'dal ' . self::fmt( $p['start'] ) . ' al ' . self::fmt( $p['end'] ) . ( $p['proroga'] ? ' (prorogato di ' . $p['proroga'] . ' gg)' : '' ) : '—';
-				$st  = ! $p ? 'Data di pubblicazione mancante' : array( 'corso' => 'In pubblicazione', 'futuro' => 'Non ancora pubblicato', 'verifica' => 'Date da verificare', 'concluso' => 'Conclusa', 'annullato' => 'Annullato' )[ $p['stato'] ];
+				$st  = ! $p ? 'Data di pubblicazione mancante' : array( 'corso' => 'In pubblicazione', 'futuro' => 'Programmato', 'verifica' => 'Date da verificare', 'concluso' => 'Conclusa', 'annullato' => 'Annullato' )[ $p['stato'] ];
 				$btn = '—';
 				if ( $p && ! $p['anomalia'] ) {
 					$btn = '<a class="button button-small" target="_blank" href="' . esc_url( self::avviso_url( $tid, $num ) ) . '">Avviso</a> ';
@@ -766,11 +892,162 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 		echo '</div>';
 	}
 
+	/* ---------- Nuovo atto: caricamento del file e pubblicazione programmata ---------- */
+
+	/** Tipi di file ammessi per gli allegati dell'Albo. */
+	public static function mime_albo() {
+		return array( 'pdf' => 'application/pdf', 'p7m' => 'application/pkcs7-mime' );
+	}
+
+	public static function page_nuovo() {
+		if ( ! current_user_can( 'upload_files' ) ) { return; }
+		$uid  = get_current_user_id();
+		$esito = get_transient( 'pa_albo_nuovo_' . $uid );
+		if ( $esito ) { delete_transient( 'pa_albo_nuovo_' . $uid ); }
+		$v = wp_parse_args( $esito['valori'] ?? array(), array( 'tabella' => '', 'numero' => '', 'data_atto' => '', 'pubblicazione' => self::oggi()->format( 'Y-m-d' ), 'giorni' => '', 'oggetto' => '' ) );
+		$tabelle = array();
+		if ( class_exists( 'TablePress' ) ) {
+			foreach ( self::tabelle() as $tid ) {
+				$t = TablePress::$model_table->load( intval( $tid ), false, false );
+				if ( ! is_wp_error( $t ) ) { $tabelle[ $tid ] = $t['name']; }
+			}
+		}
+		$s = self::settings();
+		?>
+		<div class="wrap"><h1>Nuovo atto</h1>
+		<p>Carica il documento e scegli la <strong>data di pubblicazione</strong>. Se è una data futura l'atto resta <strong>nascosto al pubblico</strong> e compare da solo all'Albo quel giorno: puoi preparare gli atti prima di un'assenza. La data di ritiro viene calcolata come sempre (<?php echo intval( $s['giorni'] ); ?> giorni o secondo le regole per tipologia).</p>
+		<?php if ( $esito ) : ?>
+			<div class="notice notice-<?php echo 'ok' === $esito['tipo'] ? 'success' : 'error'; ?>"><p><?php echo wp_kses_post( $esito['msg'] ); ?></p></div>
+		<?php endif; ?>
+		<?php if ( ! $tabelle ) : ?>
+			<div class="notice notice-warning"><p>Nessuna tabella dell'Albo configurata: indica gli ID in <a href="<?php echo esc_url( admin_url( 'admin.php?page=pa-albo' ) ); ?>">Albo Pretorio › Impostazioni</a>.</p></div>
+		<?php else : ?>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data">
+			<input type="hidden" name="action" value="pa_albo_nuovo">
+			<?php wp_nonce_field( 'pa_albo_nuovo' ); ?>
+			<table class="form-table">
+				<tr><th><label for="na-t">Tabella dell'Albo</label></th><td><select id="na-t" name="tabella"><?php foreach ( $tabelle as $tid => $nome ) : ?><option value="<?php echo esc_attr( $tid ); ?>" <?php selected( (string) $v['tabella'], (string) $tid ); ?>><?php echo esc_html( $nome . ' (ID ' . $tid . ')' ); ?></option><?php endforeach; ?></select></td></tr>
+				<tr><th><label for="na-n">Numero dell'atto</label></th><td><input id="na-n" name="numero" required class="regular-text" value="<?php echo esc_attr( $v['numero'] ); ?>" placeholder="es. 12-2027"></td></tr>
+				<tr><th><label for="na-d">Data dell'atto</label></th><td><input id="na-d" type="date" name="data_atto" value="<?php echo esc_attr( $v['data_atto'] ); ?>"></td></tr>
+				<tr><th><label for="na-o">Oggetto</label></th><td><textarea id="na-o" name="oggetto" required rows="3" class="large-text"><?php echo esc_textarea( $v['oggetto'] ); ?></textarea></td></tr>
+				<tr><th><label for="na-p">Data di pubblicazione</label></th><td><input id="na-p" type="date" name="pubblicazione" required value="<?php echo esc_attr( $v['pubblicazione'] ); ?>"><p class="description">Oggi per pubblicare subito; una data futura per <strong>programmare</strong> la pubblicazione.</p></td></tr>
+				<tr><th><label for="na-g">Giorni di pubblicazione</label></th><td><input id="na-g" type="number" min="1" max="999" name="giorni" value="<?php echo esc_attr( $v['giorni'] ); ?>" style="width:90px"> <span class="description">Lascia vuoto per il calcolo automatico (<?php echo intval( $s['giorni'] ); ?> giorni o secondo le regole per tipologia).</span></td></tr>
+				<tr><th><label for="na-f">Documento</label></th><td><input id="na-f" type="file" name="allegato" accept=".pdf,.p7m" required><p class="description">PDF oppure PDF firmato digitalmente (.p7m). Il file viene salvato in Media e la sua impronta SHA-256 viene registrata.</p></td></tr>
+			</table>
+			<?php submit_button( 'Carica e inserisci nell\'Albo' ); ?>
+		</form>
+		<?php endif; ?>
+		<?php self::elenco_programmati(); ?>
+		</div>
+		<?php
+	}
+
+	/** Atti con pubblicazione futura, per controllare cosa è in programma. */
+	public static function elenco_programmati() {
+		if ( ! class_exists( 'TablePress' ) ) { return; }
+		$righe = array();
+		foreach ( self::tabelle() as $tid ) {
+			$t = TablePress::$model_table->load( intval( $tid ), true, false );
+			if ( is_wp_error( $t ) ) { continue; }
+			self::usa( $t['data'][0] ?? array() );
+			foreach ( $t['data'] as $i => $row ) {
+				if ( 0 === $i ) { continue; }
+				$p = self::periodo( $row );
+				if ( $p && 'futuro' === $p['stato'] ) {
+					$num = trim( wp_strip_all_tags( $row[ self::$c['num'] ] ) );
+					$righe[] = array( $p['start'], $t['name'], $num, wp_strip_all_tags( $row[ self::$c['ogg'] ] ), 'dal ' . self::fmt( $p['start'] ) . ' al ' . self::fmt( $p['end'] ), self::avviso_url( $tid, $num ) );
+				}
+			}
+		}
+		echo '<h2>Atti programmati</h2>';
+		if ( ! $righe ) { echo '<p>Nessun atto in attesa di pubblicazione.</p>'; return; }
+		usort( $righe, function ( $a, $b ) { return $a[0] <=> $b[0]; } );
+		echo '<p>Questi atti non sono ancora visibili al pubblico: compariranno all\'Albo il primo giorno di pubblicazione.</p>';
+		echo '<table class="widefat striped"><thead><tr><th>Tabella</th><th>Numero</th><th>Oggetto</th><th>Pubblicazione</th><th>Avviso</th></tr></thead><tbody>';
+		foreach ( $righe as $r ) {
+			echo '<tr><td>' . esc_html( $r[1] ) . '</td><td>' . esc_html( $r[2] ) . '</td><td>' . esc_html( $r[3] ) . '</td><td>' . esc_html( $r[4] ) . '</td><td><a class="button button-small" target="_blank" href="' . esc_url( $r[5] ) . '">Avviso</a></td></tr>';
+		}
+		echo '</tbody></table>';
+	}
+
+	/** Salva il nuovo atto: carica il file in Media e aggiunge la riga in cima alla tabella. */
+	public static function salva_nuovo() {
+		if ( ! current_user_can( 'upload_files' ) || ! check_admin_referer( 'pa_albo_nuovo' ) ) { wp_die( 'Operazione non consentita.' ); }
+		$uid    = get_current_user_id();
+		$valori = array(
+			'tabella'       => preg_replace( '/[^0-9]/', '', (string) wp_unslash( $_POST['tabella'] ?? '' ) ),
+			'numero'        => sanitize_text_field( wp_unslash( $_POST['numero'] ?? '' ) ),
+			'data_atto'     => sanitize_text_field( wp_unslash( $_POST['data_atto'] ?? '' ) ),
+			'pubblicazione' => sanitize_text_field( wp_unslash( $_POST['pubblicazione'] ?? '' ) ),
+			'giorni'        => preg_replace( '/[^0-9]/', '', (string) wp_unslash( $_POST['giorni'] ?? '' ) ),
+			'oggetto'       => sanitize_textarea_field( wp_unslash( $_POST['oggetto'] ?? '' ) ),
+		);
+		$torna = function ( $tipo, $msg, $valori ) use ( $uid ) {
+			set_transient( 'pa_albo_nuovo_' . $uid, array( 'tipo' => $tipo, 'msg' => $msg, 'valori' => $valori ), 300 );
+			wp_safe_redirect( admin_url( 'admin.php?page=pa-albo-nuovo' ) );
+			exit;
+		};
+		$ymd = function ( $x ) { $d = DateTimeImmutable::createFromFormat( '!Y-m-d', $x, self::tz() ); return $d ?: null; };
+		$pub = $ymd( $valori['pubblicazione'] );
+		$del = $valori['data_atto'] ? $ymd( $valori['data_atto'] ) : null;
+		if ( ! self::is_albo( $valori['tabella'] ) || ! class_exists( 'TablePress' ) ) { $torna( 'errore', 'Scegli una tabella dell\'Albo.', $valori ); }
+		if ( '' === $valori['numero'] || '' === trim( $valori['oggetto'] ) || ! $pub ) { $torna( 'errore', 'Compila numero, oggetto e data di pubblicazione.', $valori ); }
+		if ( self::trova( $valori['tabella'], $valori['numero'] ) ) { $torna( 'errore', 'Nella tabella c\'è già un atto con il numero <strong>' . esc_html( $valori['numero'] ) . '</strong>.', $valori ); }
+		if ( empty( $_FILES['allegato']['name'] ) ) { $torna( 'errore', 'Scegli il documento da caricare.', $valori ); }
+		$ext = strtolower( pathinfo( (string) $_FILES['allegato']['name'], PATHINFO_EXTENSION ) );
+		if ( ! isset( self::mime_albo()[ $ext ] ) ) { $torna( 'errore', 'Il documento deve essere un file PDF o .p7m.', $valori ); }
+
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/media.php';
+		require_once ABSPATH . 'wp-admin/includes/image.php';
+		$mimes = function ( $m ) { return array_merge( $m, self::mime_albo() ); };
+		// I file firmati .p7m spesso non hanno un tipo riconoscibile: si accettano in base all'estensione.
+		$p7m = function ( $data, $file, $filename ) {
+			if ( 'p7m' === strtolower( pathinfo( (string) $filename, PATHINFO_EXTENSION ) ) ) {
+				return array( 'ext' => 'p7m', 'type' => 'application/pkcs7-mime', 'proper_filename' => false );
+			}
+			return $data;
+		};
+		add_filter( 'upload_mimes', $mimes );
+		add_filter( 'wp_check_filetype_and_ext', $p7m, 10, 3 );
+		$att_id = media_handle_upload( 'allegato', 0, array( 'post_title' => 'Albo – atto n. ' . $valori['numero'] ), array( 'test_form' => false, 'mimes' => self::mime_albo() ) );
+		remove_filter( 'upload_mimes', $mimes );
+		remove_filter( 'wp_check_filetype_and_ext', $p7m, 10 );
+		if ( is_wp_error( $att_id ) ) { $torna( 'errore', 'Caricamento non riuscito: ' . esc_html( $att_id->get_error_message() ), $valori ); }
+		$url = wp_get_attachment_url( $att_id );
+
+		$t = TablePress::$model_table->load( intval( $valori['tabella'] ), true, true );
+		if ( is_wp_error( $t ) ) { $torna( 'errore', 'Tabella non trovata.', $valori ); }
+		$c   = self::usa( $t['data'][0] ?? array() );
+		$n   = count( $t['data'][0] );
+		$riga = array_fill( 0, $n, '' );
+		$riga[ $c['num'] ]   = $valori['numero'];
+		if ( $c['delib'] < $n ) { $riga[ $c['delib'] ] = $del ? self::fmt( $del ) : ''; }
+		$riga[ $c['start'] ] = self::fmt( $pub );
+		$riga[ $c['end'] ]   = $valori['giorni'] ? $valori['giorni'] : ''; // vuota o numero di giorni: la data la scrive il plugin
+		$riga[ $c['ogg'] ]   = $valori['oggetto'];
+		$riga[ $n - 1 ]      = '<a href="' . esc_url( $url ) . '">' . ( 'p7m' === $ext ? 'P7M' : 'PDF' ) . '</a>';
+		array_splice( $t['data'], 1, 0, array( $riga ) );
+		array_splice( $t['visibility']['rows'], 1, 0, array( 1 ) );
+		$saved = TablePress::$model_table->save( $t ); // al salvataggio si calcolano data di ritiro e impronta
+		if ( is_wp_error( $saved ) ) { $torna( 'errore', 'Salvataggio della tabella non riuscito.', $valori ); }
+
+		$row = self::trova( $valori['tabella'], $valori['numero'] );
+		$p   = $row ? self::periodo( $row ) : null;
+		$quando = $p ? 'dal <strong>' . esc_html( self::fmt( $p['start'] ) ) . '</strong> al <strong>' . esc_html( self::fmt( $p['end'] ) ) . '</strong>' : '';
+		$msg = 'Atto <strong>' . esc_html( $valori['numero'] ) . '</strong> inserito. Pubblicazione ' . $quando . '. '
+			. ( $p && 'futuro' === $p['stato'] ? '<strong>Programmato:</strong> resterà nascosto al pubblico fino al ' . esc_html( self::fmt( $p['start'] ) ) . '. ' : '' )
+			. '<a href="' . esc_url( self::avviso_url( $valori['tabella'], $valori['numero'] ) ) . '" target="_blank">Stampa l\'avviso</a>.';
+		// Per inserire l'atto successivo restano tabella, data e giorni.
+		$torna( 'ok', $msg, array( 'tabella' => $valori['tabella'], 'pubblicazione' => $valori['pubblicazione'], 'giorni' => $valori['giorni'] ) );
+	}
+
 	/* ---------- Impostazioni ---------- */
 
 	public static function menu() {
 		add_menu_page( 'Albo Pretorio', 'Albo Pretorio', 'edit_posts', 'pa-albo-relate', array( __CLASS__, 'page_relate' ), 'dashicons-clipboard', 26 );
 		add_submenu_page( 'pa-albo-relate', 'Relate di pubblicazione', 'Relate di pubblicazione', 'edit_posts', 'pa-albo-relate', array( __CLASS__, 'page_relate' ) );
+		add_submenu_page( 'pa-albo-relate', 'Nuovo atto', 'Nuovo atto', 'upload_files', 'pa-albo-nuovo', array( __CLASS__, 'page_nuovo' ) );
 		add_submenu_page( 'pa-albo-relate', 'Impostazioni Albo Pretorio', 'Impostazioni', 'manage_options', 'pa-albo', array( __CLASS__, 'page' ) );
 	}
 
@@ -788,6 +1065,7 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 				'visite'        => empty( $v['visite'] ) ? 0 : 1,
 				'redirect'      => sanitize_textarea_field( $v['redirect'] ?? '' ),
 				'interruzioni'  => sanitize_textarea_field( $v['interruzioni'] ?? '' ),
+				'programmati'   => empty( $v['programmati'] ) ? 0 : 1,
 			);
 		} ) );
 	}
@@ -807,6 +1085,7 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 			<tr><th><label for="l">Luogo</label></th><td><input id="l" name="<?php echo self::OPT; ?>[luogo]" value="<?php echo esc_attr( $s['luogo'] ); ?>"></td></tr>
 			<tr><th><label for="ta">Tipo di atto nella relata</label></th><td><input id="ta" name="<?php echo self::OPT; ?>[tipo_atto]" value="<?php echo esc_attr( $s['tipo_atto'] ); ?>" class="regular-text"><p class="description">Es. <code>Deliberazione del Commissario Straordinario</code>, <code>Determinazione</code>, <code>Deliberazione del Consiglio di Amministrazione</code>. Nella relata diventa "… n. 12-2027".</p></td></tr>
 			<tr><th><label for="in">Dati dell'Ente nell'intestazione della relata</label></th><td><input id="in" name="<?php echo self::OPT; ?>[intestazione]" value="<?php echo esc_attr( $s['intestazione'] ); ?>" class="large-text"><p class="description">Indirizzo, C.F., PEC su una riga. Se vuoto si usano i dati del tema ItaliaWP3 (Dettagli), se presenti.</p></td></tr>
+			<tr><th>Atti programmati</th><td><label><input type="checkbox" name="<?php echo self::OPT; ?>[programmati]" value="1" <?php checked( $s['programmati'] ); ?>> Mostra al pubblico gli atti programmati, con la data di inizio e <strong>senza allegato</strong></label><p class="description">Se non è spuntato (consigliato), un atto con data di pubblicazione futura resta nascosto al pubblico e compare da solo il giorno di inizio. Chi accede al pannello lo vede comunque nella tabella, segnato come "Programmato".</p></td></tr>
 			<tr><th>Contatore visite</th><td><label><input type="checkbox" name="<?php echo self::OPT; ?>[visite]" value="1" <?php checked( $s['visite'] ); ?>> Mostra "Visite: N" in fondo ad articoli e schede di Amministrazione Trasparente</label></td></tr>
 			<tr><th><label for="rd">Vecchi indirizzi dell'Albo</label></th><td><textarea id="rd" rows="3" cols="60" name="<?php echo self::OPT; ?>[redirect]"><?php echo esc_textarea( $s['redirect'] ); ?></textarea><p class="description">Una riga per indirizzo, nella forma <code>/vecchio-indirizzo/ = /nuovo-indirizzo/</code>: chi apre il vecchio indirizzo viene portato su quello nuovo.</p></td></tr>
 		</table><?php submit_button(); ?></form>
@@ -820,6 +1099,7 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 			<li><strong>Annullamento</strong>: aggiungi alla tabella una colonna con titolo <code>ANNULLAMENTO</code> (prima della colonna dell'allegato) e scrivi nella cella dell'atto il motivo. Al salvataggio viene aggiunta la data; l'atto compare come "Atto annullato" e l'allegato non è più scaricabile.</li>
 			<li><strong>Albo corrente e storico</strong>: nello shortcode aggiungi <code>mostra="corso"</code> per i soli atti in pubblicazione o <code>mostra="storico"</code> per quelli conclusi o annullati.</li>
 		</ul>
+		<?php self::box_orologio(); ?>
 		<h2>Date da verificare</h2><p>Atti con data di ritiro precedente alla pubblicazione o con un periodo più breve di quello previsto. Per questi atti la relata non viene generata finché la data non è corretta.</p>
 		<?php self::anomalie(); ?>
 		</div>
@@ -852,3 +1132,4 @@ td.hash{font-family:Consolas,"Courier New",monospace;font-size:12px;word-break:b
 	}
 }
 PA_Albo_Pretorio::init();
+register_deactivation_hook( __FILE__, function () { wp_clear_scheduled_hook( 'pa_albo_verifica_orologio' ); } );
